@@ -4,12 +4,14 @@ package httpx
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/model"
 	"deltaapp.net/server/internal/ratelimit"
 )
@@ -112,4 +114,61 @@ func BodyLimit(n int64) gin.HandlerFunc {
 func ServerError(c *gin.Context, err error) {
 	slog.Error("request failed", "method", c.Request.Method, "path", c.FullPath(), "err", err)
 	Fail(c, http.StatusInternalServerError)
+}
+
+// RouteLabel turns a Gin route pattern into a metrics label value:
+// "/v1/channels/:channelId/messages" becomes "channels.channelId.messages".
+// The /v1 prefix is dropped because every route is also served without it.
+func RouteLabel(full string) string {
+	full = strings.TrimPrefix(full, "/v1")
+	full = strings.NewReplacer("/", ".", ":", "").Replace(strings.Trim(full, "/"))
+	switch {
+	case full == "":
+		return "root"
+	case len(full) > 32:
+		return full[:32]
+	}
+	return full
+}
+
+// Metrics records request counts and durations. Requests that match no route
+// are all counted under the single route label "unmatched", so scanners
+// cannot create new series. WebSocket upgrades are counted but not timed.
+func Metrics(m *metrics.Registry) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if m == nil {
+			c.Next()
+			return
+		}
+		start := time.Now()
+		c.Next()
+
+		route := "unmatched"
+		if full := c.FullPath(); full != "" {
+			route = RouteLabel(full)
+		}
+		status := c.Writer.Status()
+		class := strconv.Itoa(status/100) + "xx"
+		method := c.Request.Method
+		switch method {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			method = "other"
+		}
+		m.Inc(metrics.HTTPRequests, "method", method, "route", route, "status_class", class)
+		if status != http.StatusSwitchingProtocols && route != "ws" {
+			m.ObserveSince(metrics.HTTPDuration, start, "route", route)
+		}
+	}
+}
+
+// CountAuth records the outcome of a sign-in or registration attempt from the
+// status the handler ended up writing. Call it with defer at the top of the
+// handler.
+func CountAuth(m *metrics.Registry, c *gin.Context, kind string) {
+	outcome := "error"
+	if st := c.Writer.Status(); st >= 200 && st < 300 {
+		outcome = "ok"
+	}
+	m.Inc(metrics.AuthRequests, "kind", kind, "outcome", outcome)
 }

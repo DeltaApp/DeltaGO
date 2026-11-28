@@ -11,6 +11,7 @@ import (
 	"deltaapp.net/server/internal/format"
 	"deltaapp.net/server/internal/httpx"
 	"deltaapp.net/server/internal/mentions"
+	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/model"
 	"deltaapp.net/server/internal/store"
 	"deltaapp.net/server/internal/ws"
@@ -292,6 +293,7 @@ func createMessage(d *app.Deps) gin.HandlerFunc {
 		if len(targets) > 0 {
 			d.Hub.EmitMany(targets, ws.Event{Op: ws.OpMention, D: out})
 		}
+		d.Metrics.Inc(metrics.Messages, "event", "created")
 		d.Hub.Emit(channelID, ws.Event{Op: ws.OpMessageCreate, D: out})
 	}
 }
@@ -338,6 +340,7 @@ func deleteMessage(d *app.Deps) gin.HandlerFunc {
 		}
 		c.Status(http.StatusNoContent)
 
+		d.Metrics.Inc(metrics.Messages, "event", "deleted")
 		// tell clients to remove the message from the UI
 		d.Hub.Emit(msg.ChannelID, ws.Event{Op: ws.OpMessageDelete, D: gin.H{"id": msg.ID}})
 	}

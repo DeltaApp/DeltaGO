@@ -11,16 +11,17 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
+ARG VERSION=dev
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server main.go
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server main.go
 
 ################################################################################
 # Minimal runtime image, running as a non-root user.
 FROM alpine:3.20 AS final
 
-# CA certificates are needed to call the Tenor API over HTTPS.
+# CA certificates are needed to call the GIF provider over HTTPS.
 RUN apk add --no-cache ca-certificates \
  && adduser -D -u 10001 delta
 

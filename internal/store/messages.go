@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"deltaapp.net/server/internal/model"
 	"deltaapp.net/server/internal/snowflake"
@@ -169,23 +170,48 @@ func (s *Store) ChannelMessages(ctx context.Context, channelID string, guildID *
 	return msgs, nil
 }
 
-func (s *Store) idRange(ctx context.Context, op, order, channelID string, guildID *string, id string, limit int) ([]model.Message, error) {
-	return s.messagesWhere(ctx,
-		`m.channel_id = $1 AND m.guild_id IS NOT DISTINCT FROM $2 AND m.id `+op+` $3`,
-		order, limit, channelID, guildID, id)
+// anchorTime returns the creation time of the message used as a pagination
+// cursor. If that message no longer exists (e.g. it was deleted), the time
+// embedded in its snowflake id is used instead, so cursors keep working.
+func (s *Store) anchorTime(ctx context.Context, channelID, id string) (time.Time, error) {
+	var t time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT created_at FROM messages WHERE id = $1 AND channel_id = $2`, id, channelID).Scan(&t)
+	if err == nil {
+		return t, nil
+	}
+	if !noRows(err) {
+		return time.Time{}, err
+	}
+	return time.Unix(snowflake.Timestamp(id), 0), nil
 }
 
-// MessagesAfter returns up to limit messages with id > afterID, oldest first.
+// idRange selects messages positioned relative to a cursor message.
+//
+// Snowflake ids are NOT chronological within one second (their low 12 bits
+// are random), so ordering and comparison use (created_at, id) like the
+// ORDER BY clauses do. Comparing ids alone returns wrong pages.
+func (s *Store) idRange(ctx context.Context, op, order, channelID string, guildID *string, id string, limit int) ([]model.Message, error) {
+	at, err := s.anchorTime(ctx, channelID, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.messagesWhere(ctx,
+		`m.channel_id = $1 AND m.guild_id IS NOT DISTINCT FROM $2 AND (m.created_at, m.id) `+op+` ($3, $4)`,
+		order, limit, channelID, guildID, at, id)
+}
+
+// MessagesAfter returns up to limit messages after the afterID message, oldest first.
 func (s *Store) MessagesAfter(ctx context.Context, channelID string, guildID *string, afterID string, limit int) ([]model.Message, error) {
 	return s.idRange(ctx, ">", orderAsc, channelID, guildID, afterID, limit)
 }
 
-// MessagesFrom returns up to limit messages with id >= fromID, oldest first.
+// MessagesFrom returns up to limit messages from the fromID message (inclusive), oldest first.
 func (s *Store) MessagesFrom(ctx context.Context, channelID string, guildID *string, fromID string, limit int) ([]model.Message, error) {
 	return s.idRange(ctx, ">=", orderAsc, channelID, guildID, fromID, limit)
 }
 
-// MessagesBefore returns up to limit messages with id < beforeID, newest first.
+// MessagesBefore returns up to limit messages before the beforeID message, newest first.
 func (s *Store) MessagesBefore(ctx context.Context, channelID string, guildID *string, beforeID string, limit int) ([]model.Message, error) {
 	return s.idRange(ctx, "<", orderDesc, channelID, guildID, beforeID, limit)
 }

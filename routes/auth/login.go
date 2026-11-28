@@ -18,6 +18,7 @@ type loginBody struct {
 
 func loginHandler(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		defer httpx.CountAuth(d.Metrics, c, "login")
 		var body loginBody
 		if err := c.ShouldBindJSON(&body); err != nil ||
 			(body.Username == "" && body.Handle == "") || body.Password == "" {

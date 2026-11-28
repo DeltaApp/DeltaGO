@@ -10,7 +10,7 @@ Redis and native WebSockets.
 
 1. **PostgreSQL** – all application data. Tables are created automatically on
    startup from `internal/store/migrations`.
-2. **Redis** – cache for the Tenor GIF proxy (12 hour TTL).
+2. **Redis** – cache for the GIF proxy (12 hour TTL, fail-open).
 3. Docker (optional) – `compose.yaml` starts the server, PostgreSQL and Redis.
 
 ## Quick start
@@ -41,11 +41,46 @@ missing or malformed. See `.env.example`.
 | --- | --- | --- |
 | `PORT` | no | default `7831` |
 | `API_ORIGIN` | yes | bare host used in avatar URLs |
-| `TENOR_API_KEY` | yes | |
+| `SERVER_NAME` | no | display name in `GET /info`, default `Delta` |
 | `DATABASE_URL` | yes | `postgres://…` |
 | `REDIS_URL` | yes | `redis://…/<db>` |
 | `JWT_SECRET` | yes | ≥ 32 bytes; changing it logs everyone out |
 | `DEFAULT_GUILD_ID` | no | guild every new user joins |
+| `GIF_*`, `TENOR_API_KEY` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
+| `DELTA_METRICS_ADDR`, `DELTA_METRICS_ALLOW_REMOTE`, `DELTA_METRICS_TOKEN` | no | Prometheus exporter, see [METRICS.md](METRICS.md) |
+
+## GIF provider
+
+The GIF route is a cached proxy for any provider that answers like Tenor v2
+(the client picker reads `{next, results[]}` and `{tags[]}`). The baseline
+comes from the environment; staff can change it at runtime without a restart.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GIF_ENABLED` | on when a key is set | switch the route on or off |
+| `GIF_PROVIDER` | `Tenor` | name shown as "GIFs by …" |
+| `GIF_BASE_URL` | `https://tenor.googleapis.com` | provider origin |
+| `GIF_API_KEY` (alias `TENOR_API_KEY`) | | sent as query parameter and/or header |
+| `GIF_KEY_PARAM` / `GIF_KEY_HEADER` | `key` / none | where the key goes |
+| `GIF_SEARCH_PATH` / `GIF_SEARCH_PARAMS` | `/v2/search` / `media_filter=tinygif,gif&limit=20` | |
+| `GIF_QUERY_PARAM` / `GIF_NEXT_PARAM` | `q` / `pos` | search text and pagination cursor names |
+| `GIF_CATEGORIES_PATH` / `GIF_CATEGORIES_PARAMS` | `/v2/categories` / `type=featured` | empty path = no categories |
+
+Staff (role `STAFF`) change it with `PATCH /admin/gif`, a JSON object with any
+of `enabled, provider, baseUrl, apiKey, keyParam, keyHeader, searchPath,
+searchParams, queryParam, nextParam, categoriesPath, categoriesParams`.
+Omitted fields keep their value, `""` clears one, `DELETE /admin/gif` goes back
+to the environment. The override is stored in PostgreSQL (`gif_settings`) and
+other instances pick it up within 30 seconds. The API key is write-only: `GET`
+shows only `apiKeySet`. Only staff can point the server at a provider URL, so
+treat that role as trusted (the server will call whatever origin it is given).
+
+## Metrics
+
+Off by default; enable a separate Prometheus listener with
+`DELTA_METRICS_ADDR=127.0.0.1:9464` (optionally `DELTA_METRICS_TOKEN`). Same
+conventions as the client's metrics page. Everything is documented in
+[METRICS.md](METRICS.md).
 
 ## Notes to remember
 
@@ -73,7 +108,12 @@ Served under `/v1` and at the root. Authenticate with `Authorization: Bearer <to
 | GET | `/channels/:guildId/:channelId/:messageId` | |
 | POST | `/channels/:guildId/:channelId/messages` | `{content?, embeds?, ephemeral?}` |
 | DELETE | `/channels/:guildId/:channelId/messages/:messageId` | author, guild owner or staff |
-| POST/GET | `/tenor` | cached Tenor proxy |
+| GET | `/info` | `{name, gif:{enabled, provider, endpoint}}` for clients |
+| POST | `/gif` | `{query, next?}` or `{path, next?}` → provider JSON (`{next, results[]}`) |
+| GET | `/gif` | categories → `{tags[]}` |
+| GET/PATCH/DELETE | `/admin/gif` | staff only: view, change or reset the GIF provider |
+
+`/tenor` is kept as an alias of `/gif` for clients that predate `/info`.
 
 Switched off, as in the original (rate limit 0 → always `429`): `DELETE
 /guilds/:guildId/members`, `POST /guilds`, `DELETE /guilds/:guildId`, and all
@@ -103,7 +143,7 @@ within 4 s.
 
 Approved changes:
 
-- MongoDB → PostgreSQL; Redis only for the Tenor cache.
+- MongoDB → PostgreSQL; Redis only for the GIF cache. The Tenor route became a generic, admin-configurable GIF route (`/gif`, `/tenor` alias) and `/info` plus a Prometheus exporter were added.
 - Socket.io → native WebSocket protocol above.
 - Tokens are HS256 JWTs signed with `JWT_SECRET` and **always verified**; they
   no longer contain the password hash. All old tokens are invalid, so users
@@ -119,14 +159,24 @@ Approved changes:
 Small related fixes made while porting (the original behaviour was a bug or
 unreachable): unknown routes return 404 instead of 500; fetching a single
 message now responds instead of hanging; message/channel lookups are scoped to
-the guild in the URL; a client can't override the Tenor `key` parameter;
+the guild in the URL; a client can't override the provider key parameter;
 `POST /guilds` takes the owner from the token instead of the request body;
 a message that is empty after trimming returns 400 instead of 500.
 
 ## Data migration
 
-There is no automatic MongoDB → PostgreSQL data migration. Existing users
-would also need to log in again because of the token change.
+Import a `mongodump` of the old server with
+[`scripts/migrate_mongo_to_postgres.py`](scripts/migrate_mongo_to_postgres.py)
+(`pip install pymongo psycopg2-binary`; no MongoDB server needed):
+
+```sh
+mongodump --db delta --out dump
+./scripts/migrate_mongo_to_postgres.py dump/delta --database-url "$DATABASE_URL" --dry-run
+./scripts/migrate_mongo_to_postgres.py dump/delta --database-url "$DATABASE_URL"
+```
+
+Start the Go server once first so the tables exist. Passwords carry over, but
+old auth tokens do not, so everyone logs in again.
 
 ## Tests
 
@@ -136,4 +186,5 @@ go test ./...
 
 Unit tests cover snowflake ids, role bitmasks, username/avatar helpers, config
 validation, the rate limiter, mention parsing, response formatters and the
-Tenor path validator/cache.
+GIF provider settings, path validator and cache, and the metrics registry
+(guard rails, listener, and a check that METRICS.md lists every metric).

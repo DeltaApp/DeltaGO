@@ -28,6 +28,7 @@ type registerBody struct {
 
 func registerHandler(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		defer httpx.CountAuth(d.Metrics, c, "register")
 		var body registerBody
 		if err := c.ShouldBindJSON(&body); err != nil || body.Username == "" || body.Password == "" {
 			httpx.FailMsg(c, http.StatusBadRequest, "Invalid credentials")

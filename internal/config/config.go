@@ -7,17 +7,25 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"deltaapp.net/server/internal/gif"
 )
 
 // Config is the validated runtime configuration.
 type Config struct {
-	Port           string // listen port, default 7831
-	APIOrigin      string // public host of this API, used in avatar URLs (no scheme)
-	TenorAPIKey    string
-	DatabaseURL    string // postgres:// URL
-	RedisURL       string // redis:// URL; the db number is taken from the path
-	JWTSecret      string // HMAC secret for auth tokens, >= 32 bytes
-	DefaultGuildID string // optional: guild every new user joins automatically
+	Port       string       // listen port, default 7831
+	APIOrigin  string       // public host of this API, used in avatar URLs (no scheme)
+	ServerName string       // display name returned by GET /info (default Delta)
+	GIF        gif.Settings // baseline GIF provider; staff can override it at runtime
+
+	// Metrics exporter (separate listener; off unless MetricsAddr is set).
+	MetricsAddr        string
+	MetricsAllowRemote bool
+	MetricsToken       string // optional bearer token for the exporter
+	DatabaseURL        string // postgres:// URL
+	RedisURL           string // redis:// URL; the db number is taken from the path
+	JWTSecret          string // HMAC secret for auth tokens, >= 32 bytes
+	DefaultGuildID     string // optional: guild every new user joins automatically
 }
 
 // MinSecretLen is the minimum accepted JWT secret length in bytes.
@@ -39,11 +47,35 @@ func Load(getenv func(string) string) (*Config, error) {
 	cfg := &Config{
 		Port:           get("PORT"),
 		APIOrigin:      required("API_ORIGIN"),
-		TenorAPIKey:    required("TENOR_API_KEY"),
+		ServerName:     get("SERVER_NAME"),
+		MetricsAddr:    get("DELTA_METRICS_ADDR"),
+		MetricsToken:   get("DELTA_METRICS_TOKEN"),
 		DatabaseURL:    required("DATABASE_URL"),
 		RedisURL:       required("REDIS_URL"),
 		JWTSecret:      required("JWT_SECRET"),
 		DefaultGuildID: get("DEFAULT_GUILD_ID"),
+	}
+
+	if cfg.ServerName == "" {
+		cfg.ServerName = "Delta"
+	}
+	if len(cfg.ServerName) > 40 {
+		errs = append(errs, errors.New("SERVER_NAME must be at most 40 characters"))
+	}
+	if v := get("DELTA_METRICS_ALLOW_REMOTE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("DELTA_METRICS_ALLOW_REMOTE must be 1/true or 0/false, got %q", v))
+		}
+		cfg.MetricsAllowRemote = b
+	}
+	if cfg.MetricsToken != "" && len(cfg.MetricsToken) < 16 {
+		errs = append(errs, errors.New("DELTA_METRICS_TOKEN must be at least 16 characters"))
+	}
+	if g, err := gif.FromEnv(get); err != nil {
+		errs = append(errs, err)
+	} else {
+		cfg.GIF = g
 	}
 
 	if cfg.Port == "" {

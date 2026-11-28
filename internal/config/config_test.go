@@ -39,7 +39,7 @@ func TestLoadReportsEveryMissingVariable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, key := range []string{"API_ORIGIN", "TENOR_API_KEY", "DATABASE_URL", "REDIS_URL", "JWT_SECRET"} {
+	for _, key := range []string{"API_ORIGIN", "DATABASE_URL", "REDIS_URL", "JWT_SECRET"} {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("error should mention %s: %v", key, err)
 		}
@@ -54,6 +54,11 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"origin w scheme": {"API_ORIGIN": "https://api.example.com"},
 		"mongo url":       {"DATABASE_URL": "mongodb://localhost/delta"},
 		"http redis":      {"REDIS_URL": "http://localhost:6379"},
+		"bad gif url":     {"GIF_BASE_URL": "ftp://example.com"},
+		"bad gif flag":    {"GIF_ENABLED": "maybe"},
+		"short token":     {"DELTA_METRICS_TOKEN": "short"},
+		"bad remote flag": {"DELTA_METRICS_ALLOW_REMOTE": "sure"},
+		"long name":       {"SERVER_NAME": strings.Repeat("n", 41)},
 	}
 	for name, override := range cases {
 		e := validEnv()
@@ -98,5 +103,34 @@ func TestLoadDotEnv(t *testing.T) {
 func TestLoadDotEnvMissingFileIsFine(t *testing.T) {
 	if err := LoadDotEnv(filepath.Join(t.TempDir(), "nope.env")); err != nil {
 		t.Fatalf("missing file should not be an error: %v", err)
+	}
+}
+
+func TestLoadGIFAndMetricsDefaults(t *testing.T) {
+	e := validEnv()
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerName != "Delta" || !cfg.GIF.Enabled || cfg.GIF.APIKey != "tenor-key" || cfg.GIF.Provider != "Tenor" {
+		t.Errorf("legacy TENOR_API_KEY should enable Tenor: %+v", cfg.GIF)
+	}
+	if cfg.MetricsAddr != "" {
+		t.Error("metrics must be off by default")
+	}
+
+	delete(e, "TENOR_API_KEY")
+	cfg, err = Load(env(e))
+	if err != nil || cfg.GIF.Enabled {
+		t.Fatalf("no key: GIF should load disabled, got %v %+v", err, cfg.GIF)
+	}
+
+	e["DELTA_METRICS_ADDR"] = "127.0.0.1:9464"
+	e["DELTA_METRICS_ALLOW_REMOTE"] = "1"
+	e["DELTA_METRICS_TOKEN"] = strings.Repeat("t", 16)
+	e["SERVER_NAME"] = "My Server"
+	cfg, err = Load(env(e))
+	if err != nil || cfg.MetricsAddr != "127.0.0.1:9464" || !cfg.MetricsAllowRemote || cfg.MetricsToken == "" || cfg.ServerName != "My Server" {
+		t.Fatalf("metrics/server name not loaded: %v %+v", err, cfg)
 	}
 }

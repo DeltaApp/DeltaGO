@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/model"
 	"deltaapp.net/server/internal/store"
 )
@@ -39,12 +41,20 @@ type channelsPayload struct {
 // Handler upgrades GET /ws to a websocket connection.
 func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
+		// Accept must get the raw http.ResponseWriter: it calls gin's
+		// WriteHeaderNow() and then Hijack(), and gin >= 1.11 refuses to
+		// hijack a writer that has already been written to.
+		var w http.ResponseWriter = c.Writer
+		if u, ok := w.(interface{ Unwrap() http.ResponseWriter }); ok {
+			w = u.Unwrap()
+		}
+		conn, err := websocket.Accept(w, c.Request, &websocket.AcceptOptions{
 			// The original accepted any origin; authentication happens in
 			// the IDENTIFY frame, not through cookies, so this is safe.
 			OriginPatterns: []string{"*"},
 		})
 		if err != nil {
+			slog.Warn("ws: upgrade failed", "err", err)
 			return // Accept already wrote the HTTP error
 		}
 		defer conn.CloseNow() //nolint:errcheck
@@ -54,12 +64,17 @@ func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 
 		user := identify(ctx, conn, a)
 		if user == nil {
+			hub.Metrics.Inc(metrics.WSConnects, "outcome", "rejected")
 			return
 		}
+		hub.Metrics.Inc(metrics.WSConnects, "outcome", "accepted")
+		hub.Metrics.AddGauge(metrics.WSConnections, 1)
+		defer hub.Metrics.AddGauge(metrics.WSConnections, -1)
 
 		var once sync.Once
 		client := &Client{
 			user: user,
+			m:    hub.Metrics,
 			send: make(chan []byte, sendBuffer),
 			closeFn: func(code websocket.StatusCode, reason string) {
 				once.Do(func() {

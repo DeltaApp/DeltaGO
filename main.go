@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -18,9 +19,10 @@ import (
 	"deltaapp.net/server/internal/app"
 	"deltaapp.net/server/internal/auth"
 	"deltaapp.net/server/internal/config"
+	"deltaapp.net/server/internal/gif"
+	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/rediscache"
 	"deltaapp.net/server/internal/store"
-	"deltaapp.net/server/internal/tenor"
 	"deltaapp.net/server/internal/ws"
 	"deltaapp.net/server/routes"
 )
@@ -55,7 +57,7 @@ func run() error {
 	}
 	slog.Info("connected to database")
 
-	// Redis (Tenor response cache)
+	// Redis (GIF response cache)
 	redisOpts, err := redis.ParseURL(cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("parsing REDIS_URL: %w", err)
@@ -71,15 +73,35 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	reg := metrics.New(version)
 	hub := ws.NewHub()
+	hub.Metrics = reg
+	gifSvc := gif.New(cfg.GIF, rediscache.New(rdb), st, reg)
+	if err := gifSvc.Reload(ctx); err != nil {
+		return fmt.Errorf("loading GIF settings: %w", err)
+	}
+	go gifSvc.Run(ctx, 30*time.Second)
 	deps := &app.Deps{
-		Cfg:    cfg,
-		Store:  st,
-		Tokens: tokens,
-		Auth:   &auth.Service{Tokens: tokens, Users: st},
-		Hub:    hub,
-		Redis:  rdb,
-		Tenor:  tenor.New(cfg.TenorAPIKey, rediscache.New(rdb)),
+		Cfg:     cfg,
+		Store:   st,
+		Tokens:  tokens,
+		Auth:    &auth.Service{Tokens: tokens, Users: st},
+		Hub:     hub,
+		Redis:   rdb,
+		Gif:     gifSvc,
+		Metrics: reg,
+	}
+
+	registerMetrics(reg, st, rdb)
+	var metricsSrv *http.Server
+	if cfg.MetricsAddr != "" {
+		// A bad address must never stop the chat server: log it and carry on.
+		metricsSrv, err = metrics.Serve(cfg.MetricsAddr, cfg.MetricsAllowRemote, cfg.MetricsToken, reg)
+		if err != nil {
+			slog.Error("metrics exporter disabled", "err", err)
+		} else {
+			slog.Info("metrics exporter listening", "addr", cfg.MetricsAddr, "token", cfg.MetricsToken != "")
+		}
 	}
 
 	// Create a Gin router with default middleware (logger and recovery)
@@ -116,5 +138,58 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	hub.CloseAll()
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(shutdownCtx)
+	}
 	return srv.Shutdown(shutdownCtx)
+}
+
+// version is the build version shown in delta_server_info; set with
+// -ldflags "-X main.version=1.2.3".
+var version = "dev"
+
+// registerMetrics adds the gauges that are read at scrape time.
+func registerMetrics(reg *metrics.Registry, st *store.Store, rdb *redis.Client) {
+	reg.OnScrape(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		up := func(err error) float64 {
+			if err == nil {
+				return 1
+			}
+			return 0
+		}
+		reg.SetGauge(metrics.DependencyUp, up(st.Ping(ctx)), "dependency", "postgres")
+		reg.SetGauge(metrics.DependencyUp, up(rdb.Ping(ctx).Err()), "dependency", "redis")
+
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		reg.SetGauge(metrics.Goroutines, float64(runtime.NumGoroutine()))
+		reg.SetGauge(metrics.HeapBytes, float64(ms.HeapAlloc))
+	})
+
+	// Table counts can be slow on a big database: refresh at most once a minute.
+	var (
+		last   time.Time
+		counts store.Counts
+		have   bool
+	)
+	reg.OnScrape(func() {
+		if time.Since(last) >= time.Minute {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c, err := st.Counts(ctx)
+			last = time.Now() // also after a failure, so a broken database is not hammered
+			if err != nil {
+				slog.Warn("metrics: counting rows failed", "err", err)
+			} else {
+				counts, have = c, true
+			}
+		}
+		if have {
+			reg.SetGauge(metrics.RegisteredUsers, float64(counts.Users))
+			reg.SetGauge(metrics.Guilds, float64(counts.Guilds))
+			reg.SetGauge(metrics.MessagesStored, float64(counts.Messages))
+		}
+	})
 }

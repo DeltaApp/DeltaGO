@@ -11,7 +11,7 @@ import (
 	"deltaapp.net/server/internal/httpx"
 	"deltaapp.net/server/internal/ws"
 	"deltaapp.net/server/routes/auth"
-	"deltaapp.net/server/routes/tenor"
+	gifroutes "deltaapp.net/server/routes/gif"
 	"deltaapp.net/server/routes/v1"
 )
 
@@ -19,7 +19,7 @@ import (
 // this way every group of routes can be defined in their own file
 // so this one won't be so messy
 func GetRoutes(r *gin.Engine, d *app.Deps) {
-	r.Use(httpx.CORS(), httpx.BodyLimit(httpx.MaxBodyBytes))
+	r.Use(httpx.Metrics(d.Metrics), httpx.CORS(), httpx.BodyLimit(httpx.MaxBodyBytes))
 	r.NoRoute(func(c *gin.Context) { httpx.Fail(c, http.StatusNotFound) })
 
 	r.Any("/app", func(c *gin.Context) { c.Redirect(http.StatusFound, "https://s.ily.cat/") })
@@ -28,12 +28,16 @@ func GetRoutes(r *gin.Engine, d *app.Deps) {
 	r.GET("/healthz", health(d))
 	r.GET("/ws", ws.Handler(d.Auth, d.Store, d.Hub))
 
-	tenor.AddTenorRoutes(r, d)
+	gifroutes.AddGifRoutes(r, d)
 	auth.AddAuthRoutes(r, d)
 
 	// The API is served both under /v1 and at the root (default version).
 	v1.AddV1Routes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
 	v1.AddV1Routes(r.Group("/", httpx.Authenticate(d.Auth)), d)
+
+	// Staff-only administration.
+	gifroutes.AddAdminRoutes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
+	gifroutes.AddAdminRoutes(r.Group("/", httpx.Authenticate(d.Auth)), d)
 }
 
 // health reports readiness: both PostgreSQL and Redis must answer.

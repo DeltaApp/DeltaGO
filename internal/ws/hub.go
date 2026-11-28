@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/model"
 )
 
@@ -47,6 +48,25 @@ type Client struct {
 	user    *model.User
 	send    chan []byte
 	closeFn func(code websocket.StatusCode, reason string)
+	m       *metrics.Registry
+}
+
+// eventName is the metrics label for an opcode.
+func eventName(op int) string {
+	switch op {
+	case OpHello:
+		return "hello"
+	case OpJoin:
+		return "join"
+	case OpMessageCreate:
+		return "message_create"
+	case OpMessageDelete:
+		return "message_delete"
+	case OpMention:
+		return "mention"
+	default:
+		return "other"
+	}
 }
 
 const sendBuffer = 64
@@ -57,6 +77,7 @@ func (c *Client) enqueue(b []byte) {
 	select {
 	case c.send <- b:
 	default:
+		c.m.Inc(metrics.WSSlowDisconnects)
 		c.closeFn(websocket.StatusPolicyViolation, "slow consumer")
 	}
 }
@@ -69,11 +90,15 @@ func (c *Client) Send(ev Event) {
 		return
 	}
 	c.enqueue(b)
+	c.m.Inc(metrics.WSEvents, "event", eventName(ev.Op))
 }
 
 // Hub tracks clients and the rooms they joined. Rooms are plain strings:
 // a channel id ("c...") or a user id ("u...") for mentions.
 type Hub struct {
+	// Metrics is optional and may be set before the hub is used.
+	Metrics *metrics.Registry
+
 	mu      sync.RWMutex
 	rooms   map[string]map[*Client]struct{}
 	clients map[*Client]map[string]struct{} // client -> rooms it is in
@@ -158,8 +183,10 @@ func (h *Hub) EmitMany(rooms []string, ev Event) {
 	}
 	h.mu.RUnlock()
 
+	name := eventName(ev.Op)
 	for c := range targets {
 		c.enqueue(b)
+		h.Metrics.Inc(metrics.WSEvents, "event", name)
 	}
 }
 
