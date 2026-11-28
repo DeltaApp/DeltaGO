@@ -1,0 +1,115 @@
+// Package httpx holds the Gin middleware and helpers shared by all routes.
+package httpx
+
+import (
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/model"
+	"deltaapp.net/server/internal/ratelimit"
+)
+
+const userKey = "delta.user"
+
+// MaxBodyBytes is the largest accepted request body (25 MiB, as before).
+const MaxBodyBytes = 25 << 20
+
+// Fail writes the standard error body: {"message": "<status text>"}.
+func Fail(c *gin.Context, code int) {
+	c.JSON(code, gin.H{"message": http.StatusText(code)})
+}
+
+// FailMsg writes an error body with a custom message.
+func FailMsg(c *gin.Context, code int, msg string) {
+	c.JSON(code, gin.H{"message": msg})
+}
+
+// CurrentUser returns the authenticated user of this request, or nil.
+func CurrentUser(c *gin.Context) *model.User {
+	v, ok := c.Get(userKey)
+	if !ok {
+		return nil
+	}
+	u, _ := v.(*model.User)
+	return u
+}
+
+// Authenticate reads the Authorization header. A request with no header goes
+// through unauthenticated (routes decide whether that is allowed); a header
+// that is not a Bearer token is rejected, and a Bearer token that is invalid
+// simply leaves the request unauthenticated.
+func Authenticate(a *auth.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h := c.GetHeader("Authorization"); h != "" {
+			typ, token, _ := strings.Cut(h, " ")
+			if typ != "Bearer" {
+				Fail(c, http.StatusUnauthorized)
+				c.Abort()
+				return
+			}
+			if token != "" {
+				if u := a.UserFromToken(c.Request.Context(), token); u != nil {
+					c.Set(userKey, u)
+				}
+			}
+		}
+		c.Next()
+	}
+}
+
+// RateLimit allows perMinute requests per minute per user (or per client IP
+// for unauthenticated requests). Every call creates an independent limiter,
+// so each route has its own budget. perMinute <= 0 disables the route.
+func RateLimit(perMinute int) gin.HandlerFunc {
+	l := ratelimit.New(perMinute, time.Minute)
+	return func(c *gin.Context) {
+		key := "ip:" + ratelimit.IPKey(c.ClientIP())
+		if u := CurrentUser(c); u != nil {
+			key = "user:" + u.ID
+		}
+		if !l.Allow(key) {
+			Fail(c, http.StatusTooManyRequests)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// CORS allows any origin with credentials, like the original server did.
+func CORS() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if origin := c.GetHeader("Origin"); origin != "" {
+			h := c.Writer.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Access-Control-Allow-Credentials", "true")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
+			h.Add("Vary", "Origin")
+			if c.Request.Method == http.MethodOptions {
+				c.AbortWithStatus(http.StatusNoContent)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+// BodyLimit caps the request body size.
+func BodyLimit(n int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, n)
+		c.Next()
+	}
+}
+
+// ServerError logs err and answers 500 without leaking details to the client.
+func ServerError(c *gin.Context, err error) {
+	slog.Error("request failed", "method", c.Request.Method, "path", c.FullPath(), "err", err)
+	Fail(c, http.StatusInternalServerError)
+}

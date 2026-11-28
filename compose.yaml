@@ -1,0 +1,66 @@
+services:
+  delta:
+    build:
+      context: .
+    env_file: ".env"
+    container_name: delta-server
+    environment:
+      # Point at the bundled containers (overrides the localhost URLs in .env).
+      DATABASE_URL: postgres://delta:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/delta?sslmode=disable
+      REDIS_URL: redis://redis:6379/1
+    networks:
+      - prom
+      - default
+    ports:
+      - 127.0.0.1:7831:7831
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: delta-postgres
+    environment:
+      POSTGRES_USER: delta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: delta
+    networks:
+      - default
+    # for debugging
+    # ports:
+    #  - 127.0.0.1:5432:5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U delta -d delta"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: delta-redis
+    # Cache only: no persistence needed, bounded memory, evict old entries.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    networks:
+      - default
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
+    driver: local
+
+# prometheus network for monitoring (must already exist: `docker network create prom`)
+networks:
+  prom:
+    external: true

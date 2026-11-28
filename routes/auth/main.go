@@ -2,12 +2,17 @@ package auth
 
 import (
 	"github.com/gin-gonic/gin"
+
+	"deltaapp.net/server/internal/app"
+	"deltaapp.net/server/internal/httpx"
 )
 
-func AddAuthRoutes(r *gin.Engine) {
+// AddAuthRoutes registers /auth/register and /auth/login. These run before
+// token authentication, so their rate limits are per client IP.
+func AddAuthRoutes(r *gin.Engine, d *app.Deps) {
 	authGroup := r.Group("/auth")
 	{
-		authGroup.POST("/register", registerHandler)
-		authGroup.POST("/login", loginHandler)
+		authGroup.POST("/register", httpx.RateLimit(10), registerHandler(d))
+		authGroup.POST("/login", httpx.RateLimit(20), loginHandler(d))
 	}
 }

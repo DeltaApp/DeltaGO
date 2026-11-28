@@ -1,13 +1,60 @@
 package auth
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
+
+	"deltaapp.net/server/internal/app"
+	"deltaapp.net/server/internal/httpx"
 )
 
-// TODO: implement actual login logic
-func loginHandler(c *gin.Context) {
-	// Handle login logic here
-	c.JSON(200, gin.H{
-		"message": "Login successful",
-	})
+type loginBody struct {
+	Username string `json:"username"`
+	Handle   string `json:"handle"`
+	Password string `json:"password"`
+}
+
+func loginHandler(d *app.Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var body loginBody
+		if err := c.ShouldBindJSON(&body); err != nil ||
+			(body.Username == "" && body.Handle == "") || body.Password == "" {
+			httpx.FailMsg(c, http.StatusBadRequest, "Invalid credentials")
+			return
+		}
+		ctx := c.Request.Context()
+
+		user, err := d.Store.UserByUsernameOrHandle(ctx, body.Username, body.Handle)
+		if err != nil {
+			httpx.ServerError(c, err)
+			return
+		}
+		if user == nil {
+			httpx.FailMsg(c, http.StatusUnauthorized, "Invalid username or handle")
+			return
+		}
+
+		if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(body.Password)) != nil {
+			httpx.FailMsg(c, http.StatusUnauthorized, "Invalid password")
+			return
+		}
+
+		// Reuse the stored token while it is still valid, otherwise issue a new one.
+		token := user.Token
+		if token == "" || !d.Auth.ValidFor(token, user) {
+			token, err = d.Tokens.Generate(user.ID, user.Handle)
+			if err != nil {
+				httpx.ServerError(c, err)
+				return
+			}
+			if err := d.Store.SetUserToken(ctx, user.ID, token); err != nil {
+				httpx.ServerError(c, err)
+				return
+			}
+		}
+
+		c.JSON(http.StatusOK, gin.H{"token": token, "message": "Logged in successfully"})
+	}
 }

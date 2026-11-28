@@ -1,13 +1,96 @@
 package auth
 
 import (
+	"errors"
+	"net/http"
+	"strings"
+
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
+
+	"deltaapp.net/server/internal/app"
+	"deltaapp.net/server/internal/httpx"
+	"deltaapp.net/server/internal/model"
+	"deltaapp.net/server/internal/snowflake"
+	"deltaapp.net/server/internal/store"
 )
 
-// TODO: implement actual login logic
-func registerHandler(c *gin.Context) {
-	// Handle registration logic here
-	c.JSON(200, gin.H{
-		"message": "Registration successful",
-	})
+const (
+	bcryptCost          = 10
+	defaultHandleDomain = "deltaapp.net"
+)
+
+type registerBody struct {
+	Username string `json:"username"`
+	Handle   string `json:"handle"`
+	Password string `json:"password"`
+}
+
+func registerHandler(d *app.Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var body registerBody
+		if err := c.ShouldBindJSON(&body); err != nil || body.Username == "" || body.Password == "" {
+			httpx.FailMsg(c, http.StatusBadRequest, "Invalid credentials")
+			return
+		}
+		ctx := c.Request.Context()
+
+		username := strings.ToLower(body.Username)
+		if !model.ValidUsername(username) {
+			httpx.FailMsg(c, http.StatusBadRequest, "Invalid username.")
+			return
+		}
+
+		// default handle
+		handle := body.Handle
+		if handle == "" {
+			handle = username + "@" + defaultHandleDomain
+		}
+
+		existing, err := d.Store.UserByUsernameOrHandle(ctx, username, handle)
+		if err != nil {
+			httpx.ServerError(c, err)
+			return
+		}
+		if existing != nil {
+			httpx.FailMsg(c, http.StatusConflict, "Username or handle taken.")
+			return
+		}
+
+		hash, err := bcrypt.GenerateFromPassword([]byte(body.Password), bcryptCost)
+		if err != nil {
+			if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+				httpx.FailMsg(c, http.StatusBadRequest, "Password too long.")
+				return
+			}
+			httpx.ServerError(c, err)
+			return
+		}
+
+		id := snowflake.New('u')
+		token, err := d.Tokens.Generate(id, handle)
+		if err != nil {
+			httpx.ServerError(c, err)
+			return
+		}
+
+		user := &model.User{
+			ID:       id,
+			Username: username,
+			Handle:   handle,
+			Avatar:   model.DefaultAvatar(d.Cfg.APIOrigin, id),
+			Password: string(hash),
+			Token:    token,
+		}
+		if err := d.Store.CreateUser(ctx, user, d.Cfg.DefaultGuildID); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				httpx.FailMsg(c, http.StatusConflict, "Username or handle taken.")
+				return
+			}
+			httpx.ServerError(c, err)
+			return
+		}
+
+		c.JSON(http.StatusCreated, gin.H{"token": token, "message": "Registered successfully"})
+	}
 }
