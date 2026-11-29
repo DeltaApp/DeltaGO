@@ -1,11 +1,13 @@
 # syntax=docker/dockerfile:1
 
-ARG GO_VERSION=1.24
+ARG GO_VERSION=1.26
 
 ################################################################################
 # Build a static binary.
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
+# Let Go fetch the toolchain a newer go.mod asks for instead of failing.
+ENV GOTOOLCHAIN=auto
 
 # Download dependencies first so they are cached between source changes.
 COPY go.mod go.sum ./
