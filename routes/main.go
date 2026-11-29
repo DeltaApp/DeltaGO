@@ -11,7 +11,7 @@ import (
 	"deltaapp.net/server/internal/httpx"
 	"deltaapp.net/server/internal/ws"
 	"deltaapp.net/server/routes/auth"
-	gifroutes "deltaapp.net/server/routes/gif"
+	"deltaapp.net/server/routes/gif"
 	"deltaapp.net/server/routes/v1"
 )
 
@@ -28,7 +28,7 @@ func GetRoutes(r *gin.Engine, d *app.Deps) {
 	r.GET("/healthz", health(d))
 	r.GET("/ws", ws.Handler(d.Auth, d.Store, d.Hub))
 
-	gifroutes.AddGifRoutes(r, d)
+	gif.AddGifRoutes(r, d)
 	auth.AddAuthRoutes(r, d)
 
 	// The API is served both under /v1 and at the root (default version).
@@ -36,8 +36,8 @@ func GetRoutes(r *gin.Engine, d *app.Deps) {
 	v1.AddV1Routes(r.Group("/", httpx.Authenticate(d.Auth)), d)
 
 	// Staff-only administration.
-	gifroutes.AddAdminRoutes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
-	gifroutes.AddAdminRoutes(r.Group("/", httpx.Authenticate(d.Auth)), d)
+	gif.AddAdminRoutes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
+	gif.AddAdminRoutes(r.Group("/", httpx.Authenticate(d.Auth)), d)
 }
 
 // health reports readiness: both PostgreSQL and Redis must answer.

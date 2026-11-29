@@ -32,8 +32,14 @@ func loginHandler(d *app.Deps) gin.HandlerFunc {
 			httpx.ServerError(c, err)
 			return
 		}
+
 		if user == nil {
 			httpx.FailMsg(c, http.StatusUnauthorized, "Invalid username or handle")
+			return
+		}
+
+		if user.Deleted || user.Disabled {
+			httpx.FailMsg(c, http.StatusUnauthorized, "Account is disabled or deleted")
 			return
 		}
 

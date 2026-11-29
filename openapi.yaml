@@ -1,0 +1,810 @@
+openapi: 3.1.0
+info:
+  title: DeltaGO server API
+  version: 1.1.0
+  summary: HTTP routes and realtime protocol of the Go rewrite of the Delta server.
+  description: |
+    Describes what this server actually does. It was written from the Go code and cross-checked against the
+    client's contract (`openapi` file in the DeltaApp repository). Differences from that contract are listed in
+    `x-client-compat` at the end of this file.
+
+    ## Conventions
+
+    - **Two mounts.** Every route under `/users`, `/guilds` and `/channels` is also served under `/v1`
+      (`/v1/guilds/{guildId}` is the same as `/guilds/{guildId}`). Only the short form is listed here.
+    - **Auth.** `Authorization: Bearer <token>`. Tokens are HS256 JWTs signed with `JWT_SECRET`, issuer `Delta`,
+      valid for one year, and always verified. The same token authenticates the WebSocket.
+    - **Errors.** Failures are `{ "message": "<text>" }`. Most use the HTTP status text ("Bad Request"); auth and
+      admin routes give a specific text. The GIF routes answer errors with a bare JSON **string** instead (see
+      `GifError`), which is what the client's GIF menu already handles.
+    - **Rate limits.** Fixed window of one minute, per user (per client IP on `/auth/*` and the GIF routes).
+      Exceeding it gives `429`. A limit of `0` means the route is switched off and always answers `429`, as in
+      the original server.
+    - **IDs.** Snowflake strings with a prefix: `u` user, `g` guild, `c` channel, `m` message. Not chronological
+      within one second; page with the documented cursors, not by comparing ids.
+    - **Body size.** 25 MiB.
+    - **CORS.** Any origin; headers `Content-Type, Authorization`; methods `GET, POST, PUT, DELETE, PATCH`.
+  license:
+    name: See LICENSE
+    identifier: NOASSERTION
+servers:
+  - url: https://api.deltaapp.net
+    description: Default public server. Any deployment origin works.
+tags:
+  - { name: Server, description: 'Server self-description and health.' }
+  - { name: Auth, description: 'Sign in and account creation.' }
+  - { name: Users }
+  - { name: Guilds }
+  - { name: Messages }
+  - { name: GIF, description: 'Provider-backed GIF search, proxied so API keys stay on the server.' }
+  - { name: Admin, description: Staff-only settings. }
+  - { name: Realtime, description: Native WebSocket (see `x-realtime`). }
+security:
+  - bearer: []
+paths:
+  /info:
+    get:
+      tags: [Server]
+      operationId: getServerInfo
+      summary: Server self-description
+      description: Read by clients to brand the server and find the GIF endpoint. No credentials needed.
+      security: []
+      responses:
+        '200':
+          description: Server information.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServerInfo' }
+              example: { name: Delta, gif: { enabled: true, provider: Tenor, endpoint: /gif } }
+  /healthz:
+    get:
+      tags: [Server]
+      operationId: getHealth
+      summary: Liveness and dependency check
+      description: Pings PostgreSQL and Redis. Not rate limited.
+      security: []
+      responses:
+        '200':
+          description: Both dependencies answered.
+          content: { application/json: { schema: { type: object, properties: { status: { const: ok } } } } }
+        '503':
+          description: A dependency did not answer.
+          content: { application/json: { schema: { type: object, properties: { status: { const: unavailable } } } } }
+  /ip:
+    get:
+      tags: [Server]
+      operationId: getIp
+      summary: The caller's IP address as the server sees it
+      security: []
+      responses:
+        '200':
+          description: Plain text IP.
+          content: { text/plain: { schema: { type: string } } }
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create an account
+      description: |
+        `username` is lower-cased and must be 3 to 32 characters of `a-z 0-9 - _ .`, not starting with `-`, `_`
+        or `.`. `handle` defaults to `<username>@deltaapp.net`. Limit: 10 per minute per IP.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RegisterBody' } } }
+      responses:
+        '201':
+          description: Account created and signed in.
+          content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in
+      description: 'Give `password` and either `username` or `handle`. Limit: 20 per minute per IP.'
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/Credentials' } } }
+      responses:
+        '200':
+          description: Signed in.
+          content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /users/@me:
+    get:
+      tags: [Users]
+      operationId: getCurrentUser
+      summary: The signed-in user
+      description: 'Includes the user''s guilds with their channels. Limit: 60 per minute.'
+      responses:
+        '200':
+          description: The current user.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Users]
+      operationId: patchCurrentUser
+      summary: Edit the current user (placeholder)
+      description: 'Not implemented, as in the original: always answers `{}` for an authenticated caller.'
+      responses:
+        '200':
+          description: Empty object.
+          content: { application/json: { schema: { type: object, maxProperties: 0 } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /users/{userId}:
+    get:
+      tags: [Users]
+      operationId: getUser
+      summary: A user's public profile
+      parameters:
+        - $ref: '#/components/parameters/userId'
+      responses:
+        '200':
+          description: The user.
+          content: { application/json: { schema: { $ref: '#/components/schemas/PublicUser' } } }
+        '400': { description: 'Unknown user id.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Users]
+      operationId: deleteUser
+      summary: Soft-delete a user (staff only)
+      description: |
+        Requires the `STAFF` role (bit 1). Staff accounts cannot be deleted through this route. Sets `deleted`
+        and `disabled`. Limit: 5 per minute.
+      parameters:
+        - $ref: '#/components/parameters/userId'
+      responses:
+        '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /guilds/{guildId}:
+    get:
+      tags: [Guilds]
+      operationId: getGuild
+      summary: A guild
+      description: |
+        Members get the full guild with channels. Everyone else gets only id, name, icon, member count and
+        `deleted`. Limit: 40 per minute.
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+      responses:
+        '200':
+          description: The guild (full for members, public otherwise).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/Guild' }
+                  - { $ref: '#/components/schemas/PublicGuild' }
+        '400': { description: 'The guild does not exist.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Guilds]
+      operationId: deleteGuild
+      summary: Delete a guild (switched off)
+      description: Always `429`, as in the original.
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+  /guilds:
+    post:
+      tags: [Guilds]
+      operationId: createGuild
+      summary: Create a guild (switched off)
+      description: Always `429`, as in the original.
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+  /guilds/{guildId}/channels:
+    get:
+      tags: [Guilds]
+      operationId: listGuildChannels
+      summary: Channels of a guild, 30 per page
+      description: 'Members only. `page` defaults to 1. Limit: 40 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: One page of channels.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currentPage, pages, channels]
+                properties:
+                  currentPage: { type: integer }
+                  pages: { type: integer }
+                  channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { description: 'Not a member of the guild.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { $ref: '#/components/responses/Error' }
+  /guilds/{guildId}/members:
+    get:
+      tags: [Guilds]
+      operationId: listGuildMembers
+      summary: Members of a guild
+      description: 'Wrapped in an object. Limit: 20 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+      responses:
+        '200':
+          description: The members.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members]
+                properties:
+                  members: { type: array, items: { $ref: '#/components/schemas/PublicUser' } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Guilds]
+      operationId: joinGuild
+      summary: Join a guild
+      description: 'Adds the caller to the guild. Limit: 20 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+      responses:
+        '202': { description: Joined (idempotent). No body. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Guilds]
+      operationId: leaveGuild
+      summary: Leave a guild (switched off)
+      description: Always `429`, as in the original.
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+  /channels/{guildId}/{channelId}/messages:
+    get:
+      tags: [Messages]
+      operationId: listMessages
+      summary: Messages of a channel
+      description: |
+        At most one of `page`, `after`, `before`, `around` (more than one query parameter gives `400`).
+        With none, page 1 is returned. Pages hold 100 messages and the **messages inside a page are oldest
+        first**. `currentPage` is only present for page-based requests. `after`, `before` and `around` are
+        ordered by `(createdAt, id)` relative to the given message. Limit: 40 per minute.
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+        - $ref: '#/components/parameters/channelId'
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: after, in: query, description: Only messages newer than this message id., schema: { type: string } }
+        - { name: before, in: query, description: Only messages older than this message id., schema: { type: string } }
+        - { name: around, in: query, description: Window centred on this message id., schema: { type: string } }
+      responses:
+        '200':
+          description: Messages.
+          content: { application/json: { schema: { $ref: '#/components/schemas/MessagePage' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Messages]
+      operationId: sendMessage
+      summary: Send a message
+      description: |
+        At least one of `content` or `embeds`. `<@name>` tokens in `content` are resolved into `mentions` and
+        rewritten to `<@id>`. The message is broadcast as `MESSAGE_CREATE` to the channel and as `MENTION` to
+        mentioned users. Limit: 300 per minute.
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+        - $ref: '#/components/parameters/channelId'
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NewMessage' } } }
+      responses:
+        '200':
+          description: The stored message.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { description: 'Not in the guild, or no access to the channel.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { $ref: '#/components/responses/Error' }
+  /channels/{guildId}/{channelId}/{messageId}:
+    get:
+      tags: [Messages]
+      operationId: getMessage
+      summary: One message
+      description: 'Limit: 600 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+        - $ref: '#/components/parameters/channelId'
+        - $ref: '#/components/parameters/messageId'
+      responses:
+        '200':
+          description: The message.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /channels/{guildId}/{channelId}/messages/{messageId}:
+    delete:
+      tags: [Messages]
+      operationId: deleteMessage
+      summary: Delete a message
+      description: 'Allowed for the author, the guild owner and staff. Broadcasts `MESSAGE_DELETE`. Limit: 30 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/guildId'
+        - $ref: '#/components/parameters/channelId'
+        - $ref: '#/components/parameters/messageId'
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /direct/{channelId}:
+    get:
+      tags: [Messages]
+      operationId: getDirectChannel
+      summary: Direct messages (switched off)
+      description: All `/direct/*` routes always answer `429`, as in the original.
+      parameters:
+        - $ref: '#/components/parameters/channelId'
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+  /direct/{channelId}/messages:
+    get:
+      tags: [Messages]
+      operationId: listDirectMessages
+      summary: Direct messages (switched off)
+      description: Always `429`.
+      parameters:
+        - $ref: '#/components/parameters/channelId'
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Messages]
+      operationId: sendDirectMessage
+      summary: Send a direct message (switched off)
+      description: Always `429`.
+      parameters:
+        - $ref: '#/components/parameters/channelId'
+      responses:
+        '429': { $ref: '#/components/responses/Error' }
+  /gif:
+    get:
+      tags: [GIF]
+      operationId: listGifCategories
+      summary: GIF categories
+      description: |
+        Same data as `/tenor` (an alias kept for older clients). Returns `{"tags": []}` when the provider has
+        no categories. Limit: 30 per minute per IP. The path to call is `gif.endpoint` from `GET /info`.
+      security: []
+      responses:
+        '200':
+          description: Categories.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifCategories' } } }
+        '429': { $ref: '#/components/responses/GifError' }
+        '502': { $ref: '#/components/responses/GifError' }
+        '503': { $ref: '#/components/responses/GifError' }
+    post:
+      tags: [GIF]
+      operationId: searchGifs
+      summary: Search GIFs, or open a category
+      description: |
+        Send `query` for a text search or `path` (a category's `path`) to open a category. `next` is the cursor
+        from the previous answer and is always forwarded to the provider, with or without `path`. A `path` must
+        point at the provider search path and may only carry plain parameters; the provider key parameter in it
+        is ignored. If `path` is invalid, `query` is used instead. The answer is the provider's JSON.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query: { type: string }
+                path: { type: string, examples: ['/v2/search?q=happy&searchfield=/v2/search_suggestions/happy'] }
+                next: { type: string }
+      responses:
+        '200':
+          description: Results.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifSearch' } } }
+        '400': { $ref: '#/components/responses/GifError' }
+        '429': { $ref: '#/components/responses/GifError' }
+        '502': { $ref: '#/components/responses/GifError' }
+        '503': { $ref: '#/components/responses/GifError' }
+  /tenor:
+    get:
+      tags: [GIF]
+      operationId: listGifCategoriesLegacy
+      summary: Alias of GET /gif
+      security: []
+      responses:
+        '200':
+          description: Categories.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifCategories' } } }
+    post:
+      tags: [GIF]
+      operationId: searchGifsLegacy
+      summary: Alias of POST /gif
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object } } }
+      responses:
+        '200':
+          description: Results.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifSearch' } } }
+  /admin/gif:
+    get:
+      tags: [Admin]
+      operationId: getGifSettings
+      summary: Effective GIF provider settings (staff only)
+      description: 'Also mounted at `/v1/admin/gif`. The API key is never returned, only `apiKeySet`. Limit: 30 per minute.'
+      responses:
+        '200':
+          description: Settings.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Admin]
+      operationId: patchGifSettings
+      summary: Change the GIF provider at runtime (staff only)
+      description: |
+        Fields left out keep their value; `""` clears a text field. The result is validated as a whole and
+        stored in PostgreSQL; other instances pick it up within 30 seconds. Unknown fields are rejected.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/GifSettingsPatch' } } }
+      responses:
+        '200':
+          description: The new effective settings.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Admin]
+      operationId: resetGifSettings
+      summary: Drop the override and return to the environment settings (staff only)
+      responses:
+        '200':
+          description: The effective settings, now from the environment.
+          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /ws:
+    get:
+      tags: [Realtime]
+      operationId: connectWebSocket
+      summary: WebSocket upgrade
+      description: |
+        Upgrade to a native WebSocket (RFC 6455, JSON text frames). The token is sent in the first frame, not in
+        the URL. Protocol details are under `x-realtime`.
+      security: []
+      responses:
+        '101': { description: Switching protocols. }
+        '400': { description: Not a WebSocket upgrade request. }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token from `/auth/login` or `/auth/register`.
+  parameters:
+    userId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string }
+    guildId:
+      name: guildId
+      in: path
+      required: true
+      schema: { type: string }
+    channelId:
+      name: channelId
+      in: path
+      required: true
+      schema: { type: string }
+    messageId:
+      name: messageId
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Failure.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    GifError:
+      description: Failure. The body is a bare JSON string. `502` and others are relayed from the provider.
+      content:
+        application/json:
+          schema: { type: string }
+          examples:
+            disabled: { summary: GIF route switched off (503), value: GIF search is not enabled }
+            upstream: { summary: Provider failed, value: GIF provider request failed }
+  schemas:
+    Error:
+      type: object
+      properties:
+        message: { type: string }
+    ServerInfo:
+      type: object
+      required: [name, gif]
+      properties:
+        name: { type: string, maxLength: 40, description: From `SERVER_NAME`. }
+        gif:
+          type: object
+          required: [enabled, endpoint]
+          properties:
+            enabled: { type: boolean }
+            provider: { type: string, description: Omitted when empty. }
+            endpoint: { type: string, pattern: '^/[\w\-./]*$', const: /gif }
+    RegisterBody:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 32 }
+        handle: { type: string }
+        password: { type: string, format: password }
+    Credentials:
+      type: object
+      required: [password]
+      properties:
+        username: { type: string }
+        handle: { type: string }
+        password: { type: string, format: password }
+    AuthResult:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string }
+        message: { type: string }
+    Roles:
+      type: integer
+      description: Bit field. `1` STAFF, `2` BOT, `4` VERIFIED.
+    PublicUser:
+      type: object
+      required: [id, username, avatar, roles, disabled, deleted, bot, system]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        avatar: { type: string, description: Image URL, or an empty string. }
+        roles: { $ref: '#/components/schemas/Roles' }
+        disabled: { type: boolean }
+        deleted: { type: boolean }
+        bot: { type: boolean }
+        system: { type: boolean }
+    Me:
+      allOf:
+        - $ref: '#/components/schemas/PublicUser'
+        - type: object
+          required: [handle, password, guilds]
+          properties:
+            handle: { type: string }
+            password: { type: string, const: '********', description: Always masked. The hash is never sent. }
+            guilds: { type: array, items: { $ref: '#/components/schemas/Guild' } }
+    ChannelType:
+      type: integer
+      enum: [0, 1, 2]
+      description: '`0` DM, `1` text, `2` voice.'
+    Channel:
+      type: object
+      required: [id, name, guildId, type, members, permissions, messages, stickyMessage]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        guildId: { type: [string, 'null'], description: Null for direct-message channels. }
+        type: { $ref: '#/components/schemas/ChannelType' }
+        members: { type: array, items: { type: string }, description: User ids with explicit access. }
+        permissions: { type: integer, description: 'Bit field. `1` PUBLIC (every guild member can read).' }
+        messages: { type: integer, description: Running message counter. }
+        stickyMessage:
+          oneOf:
+            - { $ref: '#/components/schemas/Message' }
+            - { type: 'null' }
+    Guild:
+      type: object
+      required: [id, name, icon, memberCount, members, ownerId, deleted, channels]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        icon: { type: [string, 'null'] }
+        memberCount: { type: integer }
+        members: { type: array, items: { type: string } }
+        ownerId: { type: string }
+        deleted: { type: boolean }
+        channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+    PublicGuild:
+      type: object
+      required: [id, name, icon, memberCount, deleted]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        icon: { type: [string, 'null'] }
+        memberCount: { type: integer }
+        deleted: { type: boolean }
+    Embed:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [image, video, link] }
+        title: { type: string }
+        url: { type: string }
+        description: { type: string }
+        thumbnail: { type: string }
+        image:
+          type: object
+          required: [url]
+          properties:
+            url: { type: string }
+            width: { type: integer }
+            height: { type: integer }
+    Message:
+      type: object
+      required: [id, content, embeds, system, author, channelId, guildId, ephemeral, createdAt, mentions]
+      properties:
+        id: { type: string }
+        content: { type: string, description: 'Mentions are `<@id>`.' }
+        embeds: { type: array, items: { $ref: '#/components/schemas/Embed' } }
+        system: { type: boolean }
+        author: { $ref: '#/components/schemas/PublicUser' }
+        channelId: { type: string }
+        guildId: { type: [string, 'null'] }
+        ephemeral: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        mentions:
+          type: object
+          description: Mentioned user id mapped to the name to display.
+          additionalProperties: { type: string }
+    NewMessage:
+      type: object
+      description: At least one of `content` or `embeds`.
+      properties:
+        content: { type: string }
+        embeds: { type: array, items: { $ref: '#/components/schemas/Embed' } }
+        ephemeral: { type: boolean }
+    MessagePage:
+      type: object
+      required: [pages, messages]
+      properties:
+        currentPage: { type: integer, description: Only for page-based requests. }
+        pages: { type: integer }
+        messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+    GifCategories:
+      type: object
+      required: [tags]
+      properties:
+        tags:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              searchterm: { type: string }
+              path: { type: string }
+              image: { type: string }
+    GifSearch:
+      type: object
+      required: [results]
+      description: The provider's answer, passed through. Tenor v2 shape.
+      properties:
+        next: { type: string }
+        results:
+          type: array
+          items:
+            type: object
+            required: [id, media_formats]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              content_description: { type: string }
+              url: { type: string }
+              itemurl: { type: string }
+              preview: { type: string }
+              media_formats:
+                type: object
+                additionalProperties:
+                  type: object
+                  properties:
+                    url: { type: string }
+                    dims: { type: array, items: { type: integer }, minItems: 2, maxItems: 2 }
+                    duration: { type: number }
+                    size: { type: integer }
+    GifSettings:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        provider: { type: string, maxLength: 40 }
+        baseUrl: { type: string, description: Origin only. }
+        apiKeySet: { type: boolean }
+        keyParam: { type: string }
+        keyHeader: { type: string }
+        searchPath: { type: string }
+        searchParams: { type: string }
+        queryParam: { type: string }
+        nextParam: { type: string }
+        categoriesPath: { type: string }
+        categoriesParams: { type: string }
+        source: { type: string, enum: [environment, override] }
+    GifSettingsPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean }
+        provider: { type: string, maxLength: 40 }
+        baseUrl: { type: string, description: 'http(s) origin without credentials, path or query.' }
+        apiKey: { type: string, writeOnly: true }
+        keyParam: { type: string, pattern: '^\w{0,32}$' }
+        keyHeader: { type: string, pattern: '^[A-Za-z0-9-]{0,64}$' }
+        searchPath: { type: string, description: 'Starts with `/`, no query, no `..`.' }
+        searchParams: { type: string, description: Default query string for searches. }
+        queryParam: { type: string }
+        nextParam: { type: string }
+        categoriesPath: { type: string, description: Empty means the provider has no categories. }
+        categoriesParams: { type: string }
+
+# ---------------------------------------------------------------------------------------------------
+x-realtime:
+  transport: 'Native WebSocket (not socket.io). Path `/ws`, JSON text frames `{ "op": <int>, "d": <any> }`.'
+  handshake: |
+    1. Client opens `wss://<host>/ws`.
+    2. Within 10 seconds the client sends `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>" } }` (IDENTIFY).
+    3. On failure the server closes with code `4001`.
+    4. On success the server sends HELLO.
+  keepalive: The server sends a WebSocket ping every 5 seconds and drops the client if no pong arrives within 4 seconds. Browsers answer automatically.
+  backpressure: Each client has a 64-frame send buffer; a client that falls behind is disconnected.
+  opcodes:
+    0: { name: HELLO, direction: server to client, d: '{ unreadMessages: { <channel id>: <count, capped at 150> } }' }
+    1: { name: JOIN, direction: client to server, d: '{ channels: [channel id, ...] }  Only channel ids (prefix c) are accepted.' }
+    2: { name: LEAVE, direction: client to server, d: '{ channels: [channel id, ...] }' }
+    3: { name: MESSAGE_CREATE, direction: server to client, d: Message }
+    5: { name: MESSAGE_DELETE, direction: server to client, d: '{ id: message id }' }
+    6: { name: MENTION, direction: server to client, d: Message, notes: Sent only to a mentioned user. }
+    7: { name: IDENTIFY, direction: client to server, d: '{ type: Bearer, token }' }
+  notes: 'Opcode 4 (MESSAGE_UPDATE in the client contract) is not sent: this server has no edit route.'
+x-client-compat:
+  summary: Differences from the client's `openapi` contract (DeltaApp repository).
+  differences:
+    - topic: Realtime transport
+      client: 'socket.io (`io(url, { auth: { token } })`, event `message`, event `mention`, ack''d `ping`)'
+      server: Native WebSocket, IDENTIFY frame, opcode 6 for mentions.
+      impact: The current client cannot connect to this server's realtime channel until it speaks this protocol or the server adds a socket.io layer.
+    - topic: POST /auth/register status
+      client: 200
+      server: 201
+    - topic: GET /donate
+      client: Optional host donation link.
+      server: Not implemented (the client falls back to "no host link").
+    - topic: Channel.type and Channel.guildId
+      server: Now returned (earlier builds omitted them).
+    - topic: Message.readBy and PublicUser.handle
+      client: Declared in the schema.
+      server: Not returned. `handle` is only in `GET /users/@me`.
+    - topic: MessagePage.currentPage
+      client: Always present.
+      server: Only present for `page` requests, absent for `after`, `before` and `around`.
+    - topic: GET /users/@me `password`
+      client: Must never be included.
+      server: Included as the fixed string `********`, as in the original server.
+    - topic: Guild id `@me` (direct messages)
+      client: Accepted.
+      server: Direct messages are switched off (`429`).
+    - topic: GIF default endpoint
+      client: Falls back to `/tenor` when `/info` is missing.
+      server: Advertises `/gif`; `/tenor` still works.

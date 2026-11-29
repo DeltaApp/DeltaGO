@@ -49,6 +49,8 @@ missing or malformed. See `.env.example`.
 | `GIF_*`, `TENOR_API_KEY` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
 | `DELTA_METRICS_ADDR`, `DELTA_METRICS_ALLOW_REMOTE`, `DELTA_METRICS_TOKEN` | no | Prometheus exporter, see [METRICS.md](METRICS.md) |
 
+The full contract, with request and response schemas, is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1). A test fails if a route and the spec disagree.
+
 ## GIF provider
 
 The GIF route is a cached proxy for any provider that answers like Tenor v2

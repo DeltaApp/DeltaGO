@@ -46,6 +46,8 @@ type Message struct {
 type Channel struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
+	GuildID       *string  `json:"guildId"` // null for direct-message channels
+	Type          int      `json:"type"`    // 0 DM, 1 text, 2 voice
 	StickyMessage *Message `json:"stickyMessage"`
 	Messages      int      `json:"messages"`
 	Members       []string `json:"members"`
@@ -138,7 +140,7 @@ func ChannelOf(c *model.Channel) Channel {
 		members = []string{}
 	}
 	out := Channel{
-		ID: c.ID, Name: c.Name, Messages: c.Messages,
+		ID: c.ID, Name: c.Name, GuildID: c.GuildID, Type: int(c.Type), Messages: c.Messages,
 		Members: members, Permissions: c.Permissions,
 	}
 	if c.Sticky != nil {

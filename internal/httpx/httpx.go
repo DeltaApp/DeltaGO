@@ -55,7 +55,7 @@ func Authenticate(a *auth.Service) gin.HandlerFunc {
 				return
 			}
 			if token != "" {
-				if u := a.UserFromToken(c.Request.Context(), token); u != nil {
+				if u := a.UserFromToken(c.Request.Context(), token); u != nil && !(u.Disabled && u.Deleted) {
 					c.Set(userKey, u)
 				}
 			}

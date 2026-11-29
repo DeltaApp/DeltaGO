@@ -100,3 +100,14 @@ func TestGuildViews(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelExposesGuildAndType(t *testing.T) {
+	g := "g1"
+	out := ChannelOf(&model.Channel{ID: "c1", GuildID: &g, Type: model.ChannelText})
+	if out.GuildID == nil || *out.GuildID != "g1" || out.Type != 1 {
+		t.Fatalf("guildId/type missing: %+v", out)
+	}
+	if dm := ChannelOf(&model.Channel{ID: "c2", Type: model.ChannelDM}); dm.GuildID != nil || dm.Type != 0 {
+		t.Fatalf("DM channel: %+v", dm)
+	}
+}
