@@ -9,7 +9,7 @@ import (
 )
 
 const guildSelect = `SELECT g.id, g.name, g.icon, g.owner_id, g.deleted,
-	(SELECT count(*) FROM guild_members gm WHERE gm.guild_id = g.id)
+	(SELECT count(*) FROM guild_members gm JOIN users gu ON gu.id = gm.user_id AND NOT gu.deleted WHERE gm.guild_id = g.id)
 	FROM guilds g`
 
 func scanGuild(row scanner) (*model.Guild, error) {
@@ -78,7 +78,8 @@ func (s *Store) loadGuildDetails(ctx context.Context, guilds []model.Guild) erro
 	}
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT guild_id, user_id FROM guild_members WHERE guild_id = ANY($1) ORDER BY user_id`, ids)
+		`SELECT gm.guild_id, gm.user_id FROM guild_members gm JOIN users u ON u.id = gm.user_id AND NOT u.deleted
+		 WHERE gm.guild_id = ANY($1) ORDER BY gm.user_id`, ids)
 	if err != nil {
 		return err
 	}
@@ -117,10 +118,11 @@ func (s *Store) IsGuildMember(ctx context.Context, guildID, userID string) (bool
 	return ok, err
 }
 
-// GuildMemberIDs returns the ids of every member of the guild.
+// GuildMemberIDs returns the ids of every member of the guild, except deleted users.
 func (s *Store) GuildMemberIDs(ctx context.Context, guildID string) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT user_id FROM guild_members WHERE guild_id = $1 ORDER BY user_id`, guildID)
+		`SELECT gm.user_id FROM guild_members gm JOIN users u ON u.id = gm.user_id AND NOT u.deleted
+		 WHERE gm.guild_id = $1 ORDER BY gm.user_id`, guildID)
 	if err != nil {
 		return nil, err
 	}

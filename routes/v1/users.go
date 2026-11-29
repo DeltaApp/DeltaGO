@@ -45,8 +45,9 @@ func getUser(d *app.Deps) gin.HandlerFunc {
 			httpx.ServerError(c, err)
 			return
 		}
-		if user == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+		// a deleted user looks exactly like one that never existed
+		if user == nil || user.Deleted {
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 		c.JSON(http.StatusOK, format.PublicUser(user))

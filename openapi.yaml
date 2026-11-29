@@ -22,6 +22,9 @@ info:
       the original server.
     - **IDs.** Snowflake strings with a prefix: `u` user, `g` guild, `c` channel, `m` message. Not chronological
       within one second; page with the documented cursors, not by comparing ids.
+    - **Deleted users.** A deleted user is hidden everywhere: `GET /users/{id}` answers `404` as for an unknown id,
+      and they are left out of member lists, member counts, channel `members` and mention resolution. Only messages
+      keep them, anonymized: the author is shown as the built-in `deleted` user and mentions show the name `deleted`.
     - **Body size.** 25 MiB.
     - **CORS.** Any origin; headers `Content-Type, Authorization`; methods `GET, POST, PUT, DELETE, PATCH`.
   license:
@@ -149,7 +152,7 @@ paths:
         '200':
           description: The user.
           content: { application/json: { schema: { $ref: '#/components/schemas/PublicUser' } } }
-        '400': { description: 'Unknown user id.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: 'Unknown or deleted user id.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Error' }
     delete:
       tags: [Users]
@@ -186,7 +189,7 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/Guild' }
                   - { $ref: '#/components/schemas/PublicGuild' }
-        '400': { description: 'The guild does not exist.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: 'The guild does not exist.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { $ref: '#/components/responses/Error' }
     delete:
       tags: [Guilds]
@@ -226,7 +229,7 @@ paths:
                   currentPage: { type: integer }
                   pages: { type: integer }
                   channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
-        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '401': { description: 'Not a member of the guild.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { $ref: '#/components/responses/Error' }
   /guilds/{guildId}/members:
@@ -247,7 +250,7 @@ paths:
                 required: [members]
                 properties:
                   members: { type: array, items: { $ref: '#/components/schemas/PublicUser' } }
-        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
     post:
@@ -259,7 +262,7 @@ paths:
         - $ref: '#/components/parameters/guildId'
       responses:
         '202': { description: Joined (idempotent). No body. }
-        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
     delete:
@@ -293,6 +296,7 @@ paths:
           description: Messages.
           content: { application/json: { schema: { $ref: '#/components/schemas/MessagePage' } } }
         '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
@@ -332,7 +336,7 @@ paths:
         '200':
           description: The message.
           content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
-        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }

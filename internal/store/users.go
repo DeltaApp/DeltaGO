@@ -56,20 +56,20 @@ func (s *Store) UserByUsernameOrHandle(ctx context.Context, username, handle str
 		 LIMIT 1`, username, handle))
 }
 
-// UsersByIDs returns the users with the given ids.
+// UsersByIDs returns the users with the given ids. Deleted users are never returned.
 func (s *Store) UsersByIDs(ctx context.Context, ids []string) ([]model.User, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	return s.usersWhere(ctx, `id = ANY($1)`, ids)
+	return s.usersWhere(ctx, `NOT deleted AND id = ANY($1)`, ids)
 }
 
-// UsersByUsernames returns the users with the given usernames.
+// UsersByUsernames returns the users with the given usernames. Deleted users are never returned.
 func (s *Store) UsersByUsernames(ctx context.Context, names []string) ([]model.User, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	return s.usersWhere(ctx, `username = ANY($1)`, names)
+	return s.usersWhere(ctx, `NOT deleted AND username = ANY($1)`, names)
 }
 
 // CreateUser inserts the user and, when defaultGuildID is set and exists,

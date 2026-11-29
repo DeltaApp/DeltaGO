@@ -40,7 +40,7 @@ func getGuild(d *app.Deps) gin.HandlerFunc {
 		}
 		// If guild does not exist return "Bad Request"
 		if guild == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 
@@ -89,7 +89,7 @@ func getGuildChannels(d *app.Deps) gin.HandlerFunc {
 		}
 		// invalid guildId or guild does not exist, return bad request
 		if guild == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 		member, err := d.Store.IsGuildMember(ctx, guildID, user.ID)
@@ -139,7 +139,7 @@ func getMembers(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 		if guild == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 
@@ -173,7 +173,7 @@ func joinGuild(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 		if guild == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 		if err := d.Store.AddGuildMember(ctx, guild.ID, user.ID); err != nil {
@@ -199,7 +199,7 @@ func leaveGuild(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 		if guild == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 		// TODO: implement a permissions system (the original also read a

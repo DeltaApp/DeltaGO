@@ -8,7 +8,8 @@ import (
 
 const channelSelect = `SELECT c.id, c.guild_id, c.name, c.type, c.permissions, c.messages, c.sticky_message_id,
 	COALESCE((SELECT array_agg(cm.user_id ORDER BY cm.user_id)
-	          FROM channel_members cm WHERE cm.channel_id = c.id), '{}'::text[])
+	          FROM channel_members cm JOIN users cu ON cu.id = cm.user_id AND NOT cu.deleted
+	          WHERE cm.channel_id = c.id), '{}'::text[])
 	FROM channels c`
 
 func scanChannel(row scanner) (*model.Channel, error) {

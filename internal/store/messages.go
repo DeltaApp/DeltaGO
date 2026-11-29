@@ -11,7 +11,10 @@ import (
 )
 
 const messageSelect = `SELECT m.id, m.content, m.embeds, m.system, m.channel_id, m.guild_id, m.ephemeral,
-	m.mentions, m.created_at,
+	-- mentioned users who were deleted are shown under the anonymous name
+	COALESCE((SELECT jsonb_object_agg(e.key, CASE WHEN du.deleted THEN to_jsonb('deleted'::text) ELSE e.value END)
+	          FROM jsonb_each(m.mentions) e LEFT JOIN users du ON du.id = e.key), '{}'::jsonb),
+	m.created_at,
 	u.id, u.username, u.handle, u.avatar, u.roles, u.disabled, u.deleted, u.bot, u.system
 	FROM messages m JOIN users u ON u.id = m.author_id`
 

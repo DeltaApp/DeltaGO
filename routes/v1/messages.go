@@ -74,7 +74,7 @@ func listMessages(d *app.Deps) gin.HandlerFunc {
 		}
 		// guild/channel do not exist, return bad request
 		if guild == nil || !channelInGuild(channel, guildID) {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 		ok, err := canReadChannel(d, c, user, guildID, channel)
@@ -158,9 +158,9 @@ func getMessage(d *app.Deps) gin.HandlerFunc {
 			httpx.ServerError(c, err)
 			return
 		}
-		// If no message return "Bad Request"
+		// If no message return "Not Found"
 		if msg == nil || msg.GuildID == nil {
-			httpx.Fail(c, http.StatusBadRequest)
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
 
