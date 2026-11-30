@@ -48,7 +48,7 @@ type Channel struct {
 	Name          string   `json:"name"`
 	GuildID       *string  `json:"guildId"` // null for direct-message channels
 	Type          int      `json:"type"`    // 0 DM, 1 text, 2 voice
-	StickyMessage *Message `json:"stickyMessage"`
+	StickyMessage *Message `json:"stickyMessage,omitempty"`
 	Messages      int      `json:"messages"`
 	Members       []string `json:"members"`
 	Permissions   int      `json:"permissions"`

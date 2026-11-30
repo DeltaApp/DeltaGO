@@ -609,7 +609,7 @@ components:
       description: '`0` DM, `1` text, `2` voice.'
     Channel:
       type: object
-      required: [id, name, guildId, type, members, permissions, messages, stickyMessage]
+      required: [id, name, guildId, type, members, permissions, messages]
       properties:
         id: { type: string }
         name: { type: string }
@@ -619,9 +619,8 @@ components:
         permissions: { type: integer, description: 'Bit field. `1` PUBLIC (every guild member can read).' }
         messages: { type: integer, description: Running message counter. }
         stickyMessage:
-          oneOf:
-            - { $ref: '#/components/schemas/Message' }
-            - { type: 'null' }
+          $ref: '#/components/schemas/Message'
+          description: Omitted when the channel has no sticky message.
     Guild:
       type: object
       required: [id, name, icon, memberCount, members, ownerId, deleted, channels]
@@ -783,32 +782,33 @@ x-realtime:
     7: { name: IDENTIFY, direction: client to server, d: '{ type: Bearer, token }' }
   notes: 'Opcode 4 (MESSAGE_UPDATE in the client contract) is not sent: this server has no edit route.'
 x-client-compat:
-  summary: Differences from the client's `openapi` contract (DeltaApp repository).
+  summary: 'Differences from the client''s contract (`docs/openapi.yaml`, branch redesign-custody-log). Checked against a running server.'
   differences:
-    - topic: Realtime transport
-      client: 'socket.io (`io(url, { auth: { token } })`, event `message`, event `mention`, ack''d `ping`)'
-      server: Native WebSocket, IDENTIFY frame, opcode 6 for mentions.
-      impact: The current client cannot connect to this server's realtime channel until it speaks this protocol or the server adds a socket.io layer.
-    - topic: POST /auth/register status
-      client: 200
-      server: 201
-    - topic: GET /donate
-      client: Optional host donation link.
-      server: Not implemented (the client falls back to "no host link").
-    - topic: Channel.type and Channel.guildId
-      server: Now returned (earlier builds omitted them).
-    - topic: Message.readBy and PublicUser.handle
-      client: Declared in the schema.
-      server: Not returned. `handle` is only in `GET /users/@me`.
-    - topic: MessagePage.currentPage
-      client: Always present.
-      server: Only present for `page` requests, absent for `after`, `before` and `around`.
-    - topic: GET /users/@me `password`
-      client: Must never be included.
-      server: Included as the fixed string `********`, as in the original server.
-    - topic: Guild id `@me` (direct messages)
-      client: Accepted.
-      server: Direct messages are switched off (`429`).
-    - topic: GIF default endpoint
-      client: Falls back to `/tenor` when `/info` is missing.
-      server: Advertises `/gif`; `/tenor` still works.
+    - topic: 'GET /donate'
+      client: 'Optional host donation link.'
+      server: 'Not implemented; the client shows no host link.'
+    - topic: 'Not found on GET /users/{userId}'
+      client: 'Lists 400.'
+      server: 'Answers 404. The client only calls this route with DELETE, so nothing depends on it.'
+    - topic: 'GET /users/@me `password`'
+      client: 'Must never be included.'
+      server: 'Included as the fixed string `********`, as in the original server.'
+    - topic: 'PublicUser.handle, PublicUser.avatar'
+      client: 'Optional `handle`; `avatar` is a URL or null.'
+      server: '`handle` only on `/users/@me`; `avatar` is a URL or an empty string.'
+    - topic: 'Message.readBy'
+      client: 'Optional.'
+      server: 'Not returned.'
+    - topic: 'Channel.guildId, Channel.type'
+      client: 'Documented as not sent.'
+      server: 'Sent (extra fields are ignored by the client).'
+    - topic: 'Channel.stickyMessage'
+      client: 'Optional object.'
+      server: 'Omitted when there is none, never null.'
+    - topic: 'GIF endpoint'
+      client: 'Falls back to `/tenor` when `/info` is missing.'
+      server: 'Advertises `/gif`; `/tenor` still works.'
+    - topic: 'Routes only the server has'
+      server: '`/admin/gif`, `/gif`, `/ip`, `PATCH /users/@me`, `POST /guilds`, `DELETE /guilds/{guildId}`, `DELETE /guilds/{guildId}/members`, `/direct/*`. The last four always answer 429.'
+    - topic: 'Realtime'
+      server: 'Matches the client contract: native WebSocket, IDENTIFY within 10 s or close 4001, JOIN reply `{ joined }`, MENTION sent just before MESSAGE_CREATE. MESSAGE_UPDATE is never sent.'
