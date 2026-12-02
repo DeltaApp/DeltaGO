@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -10,34 +11,52 @@ import (
 	"deltaapp.net/server/internal/app"
 	"deltaapp.net/server/internal/httpx"
 	"deltaapp.net/server/internal/ws"
+	api "deltaapp.net/server/routes/api"
 	"deltaapp.net/server/routes/auth"
-	"deltaapp.net/server/routes/gif"
-	"deltaapp.net/server/routes/v1"
+	gifroutes "deltaapp.net/server/routes/gif"
 )
 
 // GetRoutes will create our routes of our entire application
 // this way every group of routes can be defined in their own file
 // so this one won't be so messy
 func GetRoutes(r *gin.Engine, d *app.Deps) {
-	r.Use(httpx.Metrics(d.Metrics), httpx.CORS(), httpx.BodyLimit(httpx.MaxBodyBytes))
+	r.Use(httpx.Metrics(d.Metrics), httpx.VersionHeaderMW(), httpx.CORS(), httpx.BodyLimit(httpx.MaxBodyBytes))
 	r.NoRoute(func(c *gin.Context) { httpx.Fail(c, http.StatusNotFound) })
 
-	r.Any("/app", func(c *gin.Context) { c.Redirect(http.StatusFound, "https://s.ily.cat/") })
+	// Operational endpoints and static files are not versioned.
 	r.Static("/images", "./public/images")
-	r.GET("/ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
 	r.GET("/healthz", health(d))
-	r.GET("/ws", ws.Handler(d.Auth, d.Store, d.Hub))
 
-	gif.AddGifRoutes(r, d)
-	auth.AddAuthRoutes(r, d)
+	// The API and the realtime socket live under the version prefix.
+	v := r.Group("/" + httpx.APIVersion)
+	v.GET("/ws", ws.Handler(d.Auth, d.Store, d.Hub))
+	gifroutes.AddGifRoutes(v, d)
+	auth.AddAuthRoutes(v, d)
 
-	// The API is served both under /v1 and at the root (default version).
-	v1.AddV1Routes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
-	v1.AddV1Routes(r.Group("/", httpx.Authenticate(d.Auth)), d)
+	authed := v.Group("", httpx.Authenticate(d.Auth))
+	api.AddRoutes(authed, d)
+	gifroutes.AddAdminRoutes(authed, d)
+}
 
-	// Staff-only administration.
-	gif.AddAdminRoutes(r.Group("/v1", httpx.Authenticate(d.Auth)), d)
-	gif.AddAdminRoutes(r.Group("/", httpx.Authenticate(d.Auth)), d)
+// Handler serves r. A path with no version prefix is answered by the default
+// version, so "/guilds/g1" and "/v1/guilds/g1" are the same request (and share
+// one rate-limit budget). Unversioned paths are for convenience; clients that
+// must keep working across versions should send the prefix.
+func Handler(r *gin.Engine) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p := req.URL.Path
+		if p != "/healthz" && !strings.HasPrefix(p, "/images/") &&
+			p != "/"+httpx.APIVersion && !strings.HasPrefix(p, "/"+httpx.APIVersion+"/") {
+			r2 := new(http.Request)
+			*r2 = *req
+			u := *req.URL
+			u.Path = "/" + httpx.APIVersion + p
+			u.RawPath = ""
+			r2.URL = &u
+			req = r2
+		}
+		r.ServeHTTP(w, req)
+	})
 }
 
 // health reports readiness: both PostgreSQL and Redis must answer.

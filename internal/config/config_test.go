@@ -13,11 +13,11 @@ func env(m map[string]string) func(string) string {
 
 func validEnv() map[string]string {
 	return map[string]string{
-		"API_ORIGIN":    "api.example.com",
-		"TENOR_API_KEY": "tenor-key",
-		"DATABASE_URL":  "postgres://u:p@localhost:5432/delta",
-		"REDIS_URL":     "redis://localhost:6379/1",
-		"JWT_SECRET":    strings.Repeat("s", 32),
+		"API_ORIGIN":   "api.example.com",
+		"GIF_API_KEY":  "tenor-key",
+		"DATABASE_URL": "postgres://u:p@localhost:5432/delta",
+		"REDIS_URL":    "redis://localhost:6379/1",
+		"JWT_SECRET":   strings.Repeat("s", 32),
 	}
 }
 
@@ -116,13 +116,13 @@ func TestLoadGIFAndMetricsDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.ServerName != "Delta" || !cfg.GIF.Enabled || cfg.GIF.APIKey != "tenor-key" || cfg.GIF.Provider != "Tenor" {
-		t.Errorf("legacy TENOR_API_KEY should enable Tenor: %+v", cfg.GIF)
+		t.Errorf("GIF_API_KEY should enable the default provider: %+v", cfg.GIF)
 	}
 	if cfg.MetricsAddr != "" {
 		t.Error("metrics must be off by default")
 	}
 
-	delete(e, "TENOR_API_KEY")
+	delete(e, "GIF_API_KEY")
 	cfg, err = Load(env(e))
 	if err != nil || cfg.GIF.Enabled {
 		t.Fatalf("no key: GIF should load disabled, got %v %+v", err, cfg.GIF)

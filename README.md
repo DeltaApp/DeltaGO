@@ -1,10 +1,9 @@
-# Delta (Go)
+# Delta server
 
-Go rewrite of the Delta chat backend. It follows the layout of
-[`deltaapp/deltago`](https://github.com/deltaapp/deltago) (Gin, module
-`deltaapp.net/server`, `routes/` packages, `bin/build`) and replaces the
-original TypeScript/Express/MongoDB/Socket.io stack with Gin, PostgreSQL,
-Redis and native WebSockets.
+Backend of the Delta chat app: guilds and channels, end-to-end encrypted direct
+messages, a cached GIF proxy and a native WebSocket for realtime events. Built
+with Go (Gin), PostgreSQL and Redis. The API is described in
+[openapi.yaml](openapi.yaml) (OpenAPI 3.1, ready for viewers such as Scalar).
 
 ## Services needed
 
@@ -17,10 +16,9 @@ Redis and native WebSockets.
 
 ```sh
 cp .env.example .env        # then fill in the values
-go mod tidy                 # first time only: resolves dependencies, writes go.sum
 go test ./...
-bin/build                   # builds build/server
-./build/server
+go build -o server .
+./server
 ```
 
 With Docker:
@@ -47,15 +45,15 @@ missing or malformed. See `.env.example`.
 | `JWT_SECRET` | yes | ≥ 32 bytes; changing it logs everyone out |
 | `DEFAULT_GUILD_ID` | no | guild every new user joins |
 | `DM_RETENTION_DAYS` | no | delete encrypted DMs older than N days (0–3650, default 0 = off) |
-| `GIF_*`, `TENOR_API_KEY` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
+| `GIF_*` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
 | `DELTA_METRICS_ADDR`, `DELTA_METRICS_ALLOW_REMOTE`, `DELTA_METRICS_TOKEN` | no | Prometheus exporter, see [METRICS.md](METRICS.md) |
 
-The full contract, with request and response schemas, is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1). A test fails if a route and the spec disagree.
+The full contract, with request and response schemas, is in [openapi.yaml](openapi.yaml). A test fails if a route and the spec disagree.
 
 ## GIF provider
 
 The GIF route is a cached proxy for any provider that answers like Tenor v2
-(the client picker reads `{next, results[]}` and `{tags[]}`). The baseline
+(the GIF picker reads `{next, results[]}` and `{tags[]}`). The baseline
 comes from the environment; staff can change it at runtime without a restart.
 
 | Variable | Default | Meaning |
@@ -63,13 +61,13 @@ comes from the environment; staff can change it at runtime without a restart.
 | `GIF_ENABLED` | on when a key is set | switch the route on or off |
 | `GIF_PROVIDER` | `Tenor` | name shown as "GIFs by …" |
 | `GIF_BASE_URL` | `https://tenor.googleapis.com` | provider origin |
-| `GIF_API_KEY` (alias `TENOR_API_KEY`) | | sent as query parameter and/or header |
+| `GIF_API_KEY` | | sent as query parameter and/or header |
 | `GIF_KEY_PARAM` / `GIF_KEY_HEADER` | `key` / none | where the key goes |
 | `GIF_SEARCH_PATH` / `GIF_SEARCH_PARAMS` | `/v2/search` / `media_filter=tinygif,gif&limit=20` | |
 | `GIF_QUERY_PARAM` / `GIF_NEXT_PARAM` | `q` / `pos` | search text and pagination cursor names |
 | `GIF_CATEGORIES_PATH` / `GIF_CATEGORIES_PARAMS` | `/v2/categories` / `type=featured` | empty path = no categories |
 
-Staff (role `STAFF`) change it with `PATCH /admin/gif`, a JSON object with any
+Staff (role `STAFF`) change it with `PATCH /v1/admin/gif`, a JSON object with any
 of `enabled, provider, baseUrl, apiKey, keyParam, keyHeader, searchPath,
 searchParams, queryParam, nextParam, categoriesPath, categoriesParams`.
 Omitted fields keep their value, `""` clears one, `DELETE /admin/gif` goes back
@@ -81,45 +79,56 @@ treat that role as trusted (the server will call whatever origin it is given).
 ## Metrics
 
 Off by default; enable a separate Prometheus listener with
-`DELTA_METRICS_ADDR=127.0.0.1:9464` (optionally `DELTA_METRICS_TOKEN`). Same
-conventions as the client's metrics page. Everything is documented in
-[METRICS.md](METRICS.md).
+`DELTA_METRICS_ADDR=127.0.0.1:9464` (optionally `DELTA_METRICS_TOKEN`).
+Everything is documented in [METRICS.md](METRICS.md).
 
 ## Notes to remember
 
 - `u{id}` → user, `c{id}` → channel, `g{id}` → guild, `m{id}` → message
 - `GET /healthz` returns 200 only when PostgreSQL and Redis both answer.
-- Rate-limit keys use the client IP from `CF-Connecting-IP` (as in the
-  `deltago` reference, `gin.PlatformCloudflare`). Run it behind Cloudflare, or
-  change `TrustedPlatform` in `main.go`, otherwise that header can be spoofed.
+- Rate-limit keys use the client IP from `CF-Connecting-IP`
+  (`gin.PlatformCloudflare`). Run it behind Cloudflare, or change
+  `TrustedPlatform` in `main.go`, otherwise that header can be spoofed.
 
 ## REST API
 
-Served under `/v1` and at the root. Authenticate with `Authorization: Bearer <token>`.
+Every route lives under `/v1` (see *Versioning* below). Authenticate with
+`Authorization: Bearer <token>`.
 
 | Method | Path | Notes |
 | --- | --- | --- |
 | POST | `/auth/register` | `{username, password, handle?}` → `{token}` |
 | POST | `/auth/login` | `{username \| handle, password}` → `{token}` |
+| GET | `/info` | `{name, gif:{enabled, provider, endpoint}, api:{version, supported}}` |
 | GET | `/users/:userId` | `@me` returns your private data |
-| PATCH | `/users/@me` | placeholder, as in the original |
+| PATCH | `/users/@me` | change `username` and/or `avatar` (URL, `null` = default) |
 | DELETE | `/users/:userId` | staff only, soft delete |
+| POST | `/guilds` | `{name, icon?}` → new guild owned by you, with a `general` channel (max 10 owned) |
 | GET | `/guilds/:guildId` | public info, or full data for members |
+| DELETE | `/guilds/:guildId` | owner only, soft delete |
 | GET | `/guilds/:guildId/channels` | `?page=` |
-| GET/POST | `/guilds/:guildId/members` | list / join |
+| GET/POST/DELETE | `/guilds/:guildId/members` | list / join / leave (the owner cannot leave) |
 | GET | `/channels/:guildId/:channelId/messages` | exactly one of `?page=`, `?after=`, `?before=`, `?around=` |
 | GET | `/channels/:guildId/:channelId/:messageId` | |
 | POST | `/channels/:guildId/:channelId/messages` | `{content?, embeds?, ephemeral?}` |
 | DELETE | `/channels/:guildId/:channelId/messages/:messageId` | author, guild owner or staff |
-| GET | `/info` | `{name, gif:{enabled, provider, endpoint}}` for clients |
 | POST | `/gif` | `{query, next?}` or `{path, next?}` → provider JSON (`{next, results[]}`) |
 | GET | `/gif` | categories → `{tags[]}` |
 | GET/PATCH/DELETE | `/admin/gif` | staff only: view, change or reset the GIF provider |
+| GET | `/ws` | WebSocket, see below |
 
-`/tenor` is kept as an alias of `/gif` for clients that predate `/info`.
+`GET /healthz` and the static files under `/images` are not versioned.
 
-Switched off, as in the original (rate limit 0 → always `429`): `DELETE
-/guilds/:guildId/members`, `POST /guilds`, `DELETE /guilds/:guildId`.
+### Versioning
+
+The version is part of the path (`/v1/guilds/:guildId`). Within a version only
+compatible changes happen (new routes, new optional fields); anything breaking
+goes to a new prefix that is served next to the old one. `GET /v1/info` lists
+`api.supported`, and every response has an `X-Delta-API-Version` header.
+A path without a prefix is answered by the default version, so `/guilds/g1`
+and `/v1/guilds/g1` are the same request; clients should send the prefix.
+The code keeps the version in one place (`httpx.APIVersion`) and the routes in
+`routes/main.go`; a second version is a second route group.
 
 ### End-to-end encrypted direct messages
 
@@ -162,51 +171,32 @@ evidence.
 
 ## WebSocket protocol
 
-The Socket.io server was replaced by native WebSockets at `GET /ws`
-(a **breaking change for the existing frontend client**). Frames are JSON
-`{"op": <int>, "d": <payload>}`.
+Native WebSocket at `GET /v1/ws`. Frames are JSON `{"op": <int>, "d": <payload>}`.
 
 | Op | Name | Direction | Payload |
 | --- | --- | --- | --- |
-| 7 | IDENTIFY | client → server | `{"type":"Bearer","token":"…"}` – must be the first frame (10 s timeout) |
+| 7 | IDENTIFY | client → server | `{"type":"Bearer","token":"…","deviceId":"…?"}` – must be the first frame (10 s timeout) |
 | 0 | HELLO | server → client | `{"unreadMessages": {channelId: n} \| 0}` |
 | 1 | JOIN | both | client: `{"channels":[…]}`; server reply: `{"joined":[…]}` |
 | 2 | LEAVE | client → server | `{"channels":[…]}` |
 | 3 | MESSAGE_CREATE | server → client | message |
-| 5 | MESSAGE_DELETE | server → client | `{"id": "m…"}` |
+| 5 | MESSAGE_DELETE | server → client | `{"id": "m…", "channelId"?: "c…"}` |
 | 6 | MENTION | server → client | message (sent to the mentioned user) |
 
-Auth failures close the socket with code `4001`. Liveness uses native
-ping/pong: the server pings every 5 s and drops clients that don't answer
-within 4 s.
+Auth failures close the socket with code `4001`, an unknown `deviceId` with
+`4004`. Liveness uses native ping/pong: the server pings every 5 s and drops
+clients that don't answer within 4 s.
 
-## Differences from the TypeScript original
+## Security notes
 
-Approved changes:
-
-- MongoDB → PostgreSQL; Redis only for the GIF cache. The Tenor route became a generic, admin-configurable GIF route (`/gif`, `/tenor` alias) and `/info` plus a Prometheus exporter were added.
-- Socket.io → native WebSocket protocol above.
-- Tokens are HS256 JWTs signed with `JWT_SECRET` and **always verified**; they
-  no longer contain the password hash. All old tokens are invalid, so users
-  log in again. The original only decoded tokens and signed them with the
-  user's raw password.
-- Bug fixes: requests without an `Authorization` header are no longer all
-  rejected with 401 (public guild info is reachable again); joining/leaving a
-  guild now actually persists; the PUBLIC channel-permission check no longer
-  has an operator-precedence bug; guild creation completes before returning.
-- Extras: validated config, graceful shutdown, `/healthz`, multi-stage
-  Dockerfile, unit tests.
-
-Small related fixes made while porting (the original behaviour was a bug or
-unreachable): unknown routes return 404 instead of 500; fetching a single
-message now responds instead of hanging; message/channel lookups are scoped to
-the guild in the URL; a client can't override the provider key parameter;
-`POST /guilds` takes the owner from the token instead of the request body;
-a message that is empty after trimming returns 400 instead of 500.
+- Tokens are HS256 JWTs signed with `JWT_SECRET` and always verified; they
+  contain only the user id and handle.
+- Only staff can point the GIF proxy at a provider URL; treat that role as trusted.
+- Staff cannot read end-to-end encrypted direct messages.
 
 ## Data migration
 
-Import a `mongodump` of the old server with
+Import a `mongodump` of a previous MongoDB-based Delta server with
 [`scripts/migrate_mongo_to_postgres.py`](scripts/migrate_mongo_to_postgres.py)
 (`pip install pymongo psycopg2-binary`; no MongoDB server needed):
 
@@ -216,7 +206,7 @@ mongodump --db delta --out dump
 ./scripts/migrate_mongo_to_postgres.py dump/delta --database-url "$DATABASE_URL"
 ```
 
-Start the Go server once first so the tables exist. Passwords carry over, but
+Start the server once first so the tables exist. Passwords carry over, but
 old auth tokens do not, so everyone logs in again.
 
 ## Tests

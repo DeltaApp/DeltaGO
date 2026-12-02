@@ -204,8 +204,7 @@ type View struct {
 	Source    string `json:"source"` // "environment" or "override"
 }
 
-// FromEnv builds the baseline settings from GIF_* variables. TENOR_API_KEY is
-// accepted as an alias for GIF_API_KEY so old deployments keep working.
+// FromEnv builds the baseline settings from the GIF_* variables.
 func FromEnv(get func(string) string) (Settings, error) {
 	s := Tenor()
 	set := func(dst *string, key string) {
@@ -215,7 +214,6 @@ func FromEnv(get func(string) string) (Settings, error) {
 	}
 	set(&s.Provider, "GIF_PROVIDER")
 	set(&s.BaseURL, "GIF_BASE_URL")
-	set(&s.APIKey, "TENOR_API_KEY")
 	set(&s.APIKey, "GIF_API_KEY")
 	set(&s.KeyParam, "GIF_KEY_PARAM")
 	set(&s.KeyHeader, "GIF_KEY_HEADER")

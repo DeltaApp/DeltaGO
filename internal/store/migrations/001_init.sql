@@ -72,7 +72,7 @@ ALTER TABLE channels
     ADD CONSTRAINT channels_sticky_fk
     FOREIGN KEY (sticky_message_id) REFERENCES messages (id) ON DELETE SET NULL;
 
--- Replaces the original readBy array on messages.
+-- Which messages a user has read.
 CREATE TABLE message_reads (
     message_id text NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
     user_id    text NOT NULL REFERENCES users (id) ON DELETE CASCADE,

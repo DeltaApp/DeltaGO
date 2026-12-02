@@ -4,8 +4,6 @@
 .env
 .env.*
 !.env.example
-build/
-bin/
 *.md
 Dockerfile
 compose.yaml

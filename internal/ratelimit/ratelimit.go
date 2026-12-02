@@ -13,7 +13,7 @@ type bucket struct {
 }
 
 // Limiter allows at most limit hits per key per window. A limit <= 0 rejects
-// everything (the original uses 0 to switch a route off until it is enabled).
+// everything, which switches a route off.
 type Limiter struct {
 	limit  int
 	window time.Duration

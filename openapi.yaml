@@ -1,70 +1,141 @@
 openapi: 3.1.0
 info:
-  title: DeltaGO server API
-  version: 1.1.0
-  summary: HTTP routes and realtime protocol of the Go rewrite of the Delta server.
+  title: Delta API
+  version: 1.0.0
+  summary: REST API and realtime protocol of the Delta chat server.
   description: |
-    Describes what this server actually does. It was written from the Go code and cross-checked against the
-    client's contract (`openapi` file in the DeltaApp repository). Differences from that contract are listed in
-    `x-client-compat` at the end of this file.
+    Delta is a self-hostable chat server with guilds, channels, end-to-end encrypted direct messages and a GIF proxy.
+
+    ## Versioning
+
+    The API is versioned in the URL: every route lives under `/v1` (for example `GET /v1/guilds/{guildId}`). A new, incompatible API would be published under a new prefix (`/v2`) and served next to `/v1`, so existing clients keep working.
+
+    - `GET /v1/info` returns `api.version` (the default version) and `api.supported` (every version the server answers).
+    - Every response carries the header `X-Delta-API-Version`.
+    - Paths without a prefix are answered by the default version, so `/guilds/g1` and `/v1/guilds/g1` are the same request. Production clients should send the prefix.
+    - Within a version only compatible changes happen: new routes, new optional request fields and new response fields. Clients must ignore response fields they do not know.
+    - Not versioned: `GET /healthz` and static files under `/images`.
+
+    ## Authentication
+
+    Send `Authorization: Bearer <token>`. Tokens are HS256 JWTs valid for one year, obtained from `POST /auth/register` or `POST /auth/login`. Routes marked as not needing credentials work without a token; some of them (such as `GET /guilds/{guildId}`) return more to signed-in members.
+
+    ## Errors
+
+    Failures are JSON `{ "message": "<text>" }`, normally the HTTP status text (`Bad Request`, `Not Found`); sign-in and admin routes give a specific text. The GIF routes answer errors with a bare JSON **string** instead (see `GifError`).
+
+    ## Rate limits
+
+    Fixed window of one minute, per user (per client IP on `/auth/*` and the GIF routes). Exceeding it answers `429`. The limit of each route is in its description.
 
     ## Conventions
 
-    - **Two mounts.** Every route under `/users`, `/guilds` and `/channels` is also served under `/v1`
-      (`/v1/guilds/{guildId}` is the same as `/guilds/{guildId}`). Only the short form is listed here.
-    - **Auth.** `Authorization: Bearer <token>`. Tokens are HS256 JWTs signed with `JWT_SECRET`, issuer `Delta`,
-      valid for one year, and always verified. The same token authenticates the WebSocket.
-    - **Errors.** Failures are `{ "message": "<text>" }`. Most use the HTTP status text ("Bad Request"); auth and
-      admin routes give a specific text. The GIF routes answer errors with a bare JSON **string** instead (see
-      `GifError`), which is what the client's GIF menu already handles.
-    - **Rate limits.** Fixed window of one minute, per user (per client IP on `/auth/*` and the GIF routes).
-      Exceeding it gives `429`. A limit of `0` means the route is switched off and always answers `429`, as in
-      the original server.
-    - **IDs.** Snowflake strings with a prefix: `u` user, `g` guild, `c` channel, `m` message. Not chronological
-      within one second; page with the documented cursors, not by comparing ids.
-    - **Deleted users.** A deleted user is hidden everywhere: `GET /users/{id}` answers `404` as for an unknown id,
-      and they are left out of member lists, member counts, channel `members` and mention resolution. Only messages
-      keep them, anonymized: the author is shown as the built-in `deleted` user and mentions show the name `deleted`.
-    - **Body size.** 25 MiB.
-    - **CORS.** Any origin; headers `Content-Type, Authorization`; methods `GET, POST, PUT, DELETE, PATCH`.
+    - **IDs** are strings with a type prefix: `u` user, `g` guild, `c` channel, `m` message, `d` device, `r` report. They are not chronological inside one second: page with the documented cursors, never by comparing ids.
+    - **Deleted users** are hidden everywhere: `GET /users/{id}` answers `404`, and they are left out of member lists, counts, channel `members` and mention resolution. Messages keep them, anonymized: the author is the built-in `deleted` user.
+    - **Binary values** (keys, signatures, ciphertext) are standard base64 strings.
+    - **Body size** is limited to 25 MiB.
+    - **CORS**: any origin; allowed request headers `Content-Type, Authorization, X-Delta-Device`.
+
+    ## Direct messages and encryption
+
+    Direct messages between two users are encrypted on the clients (Signal-style X3DH and Double Ratchet). The server only stores public keys and one ciphertext **envelope per receiving device**; it cannot read a direct message, keeps no read receipts and no message counters for them. Guild channels are not encrypted.
+
+    1. Each client installation registers a **device** with its public keys (`POST /devices`) and sends `X-Delta-Device` on direct-message requests.
+    2. To write to someone, fetch their prekey bundles (`GET /users/{userId}/keys`), start a session per device and encrypt one envelope for every device of both people **except the sending device**.
+    3. `POST /direct/{channelId}/messages` stores the envelopes. If the device list is out of date the answer is `409` with `missing` and `extra` device ids and nothing is stored: refresh the keys and send again.
+    4. Each device receives only its own envelope, over the WebSocket (when it identified with a `deviceId`) or in the history (`GET /direct/{channelId}/messages` with `X-Delta-Device`).
+    5. Messages can disappear (`expiresIn`), and the operator can set a maximum age for encrypted messages.
+
+    **Reporting.** Staff cannot read encrypted messages. A participant reports one with `POST /reports`, revealing the plaintext and a *franking key*. The sender attached a commitment `HMAC-SHA256(frankingKey, plaintext)` to the message; the server checks the revealed values against it (and against its own tag bound to message, channel and author), so a report cannot invent what someone said.
+
+    ## Realtime protocol
+
+    Connect to `wss://{host}/v1/ws`. Frames are JSON text: `{ "op": <integer>, "d": <payload> }`.
+
+    1. Within 10 seconds send **IDENTIFY** (op 7): `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>", "deviceId": "<optional>" } }`. `deviceId` is required to receive encrypted direct messages.
+    2. On failure the server closes with code `4001` (bad token) or `4004` (`deviceId` is not one of the user's devices).
+    3. On success the server sends **HELLO**; the client then sends **JOIN** with the channels it displays.
+
+    | Op | Name | Direction | Payload |
+    |---|---|---|---|
+    | 0 | HELLO | server → client | `{ "unreadMessages": { "<channelId>": <count, capped at 150> } }`, or `0` when nothing is unread |
+    | 1 | JOIN | client → server | `{ "channels": ["c…"] }` (guild channel ids only); the server answers `{ "joined": [...] }` |
+    | 2 | LEAVE | client → server | `{ "channels": ["c…"] }` |
+    | 3 | MESSAGE_CREATE | server → client | a `Message`. Direct messages arrive only on devices that identified with their `deviceId`, each with its own `ciphertext` |
+    | 5 | MESSAGE_DELETE | server → client | `{ "id": "m…", "channelId": "c…" }` (`channelId` only for direct messages) |
+    | 6 | MENTION | server → client | a `Message`; sent only to the mentioned user |
+    | 7 | IDENTIFY | client → server | see above |
+
+    The server pings every 5 seconds and drops a client that does not answer within 4 seconds (browsers answer automatically). Each connection has a 64-frame send buffer; a client that falls behind is disconnected.
   license:
-    name: See LICENSE
-    identifier: NOASSERTION
+    name: GNU AGPL v3
+    identifier: AGPL-3.0-only
 servers:
-  - url: https://api.deltaapp.net
-    description: Default public server. Any deployment origin works.
+- url: https://{host}/v1
+  description: A Delta server, API version 1.
+  variables:
+    host:
+      default: api.deltaapp.net
+      description: Host name of the server.
+- url: http://localhost:7831/v1
+  description: Local development.
 tags:
-  - { name: Server, description: 'Server self-description and health.' }
-  - { name: Auth, description: 'Sign in and account creation.' }
-  - { name: Users }
-  - { name: Guilds }
-  - { name: Messages }
-  - { name: Direct messages, description: 'End-to-end encrypted: the server stores ciphertext only.' }
-  - { name: Encryption, description: 'Device keys, prekeys and the encrypted key backup.' }
-  - { name: Reports, description: 'Reporting messages, including encrypted ones.' }
-  - { name: GIF, description: 'Provider-backed GIF search, proxied so API keys stay on the server.' }
-  - { name: Admin, description: Staff-only settings. }
-  - { name: Realtime, description: Native WebSocket (see `x-realtime`). }
+- name: Server
+  description: Server description and health.
+- name: Auth
+  description: Sign in and account creation.
+- name: Users
+  description: User profiles.
+- name: Guilds
+  description: Guilds, their channels and members.
+- name: Messages
+  description: Messages in guild channels (plaintext).
+- name: Direct messages
+  description: 'One-to-one direct messages. **End-to-end encrypted**: the server stores ciphertext only. Needs a registered
+    device.'
+- name: Encryption
+  description: Devices, prekeys, the key directory and the encrypted key backup.
+- name: Reports
+  description: Reporting messages, including encrypted ones.
+- name: GIF
+  description: Provider-backed GIF search, proxied so API keys stay on the server.
+- name: Admin
+  description: Staff-only routes.
+- name: Realtime
+  description: Native WebSocket. Protocol described in the API description.
 security:
-  - bearer: []
+- bearerAuth: []
 paths:
   /info:
     get:
-      tags: [Server]
+      tags:
+      - Server
       operationId: getServerInfo
       summary: Server self-description
-      description: Read by clients to brand the server and find the GIF endpoint. No credentials needed.
+      description: Read by clients to brand the server, find the GIF endpoint and learn which API versions it speaks. No credentials
+        needed.
       security: []
       responses:
         '200':
           description: Server information.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ServerInfo' }
-              example: { name: Delta, gif: { enabled: true, provider: Tenor, endpoint: /gif } }
+              schema:
+                $ref: '#/components/schemas/ServerInfo'
+              example:
+                name: Delta
+                gif:
+                  enabled: true
+                  provider: Tenor
+                  endpoint: /v1/gif
+                api:
+                  version: v1
+                  supported:
+                  - v1
   /healthz:
     get:
-      tags: [Server]
+      tags:
+      - Server
       operationId: getHealth
       summary: Liveness and dependency check
       description: Pings PostgreSQL and Redis. Not rate limited.
@@ -72,23 +143,31 @@ paths:
       responses:
         '200':
           description: Both dependencies answered.
-          content: { application/json: { schema: { type: object, properties: { status: { const: ok } } } } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: ok
         '503':
           description: A dependency did not answer.
-          content: { application/json: { schema: { type: object, properties: { status: { const: unavailable } } } } }
-  /ip:
-    get:
-      tags: [Server]
-      operationId: getIp
-      summary: The caller's IP address as the server sees it
-      security: []
-      responses:
-        '200':
-          description: Plain text IP.
-          content: { text/plain: { schema: { type: string } } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: unavailable
+    servers:
+    - url: https://{host}
+      variables:
+        host:
+          default: api.deltaapp.net
   /auth/register:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: register
       summary: Create an account
       description: |
@@ -97,92 +176,225 @@ paths:
       security: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/RegisterBody' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterBody'
       responses:
         '201':
           description: Account created and signed in.
-          content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /auth/login:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: login
       summary: Sign in
       description: 'Give `password` and either `username` or `handle`. Limit: 20 per minute per IP.'
       security: []
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/Credentials' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
       responses:
         '200':
           description: Signed in.
-          content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /users/@me:
     get:
-      tags: [Users]
+      tags:
+      - Users
       operationId: getCurrentUser
       summary: The signed-in user
       description: 'Includes the user''s guilds with their channels. Limit: 60 per minute.'
       responses:
         '200':
           description: The current user.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     patch:
-      tags: [Users]
-      operationId: patchCurrentUser
-      summary: Edit the current user (placeholder)
-      description: 'Not implemented, as in the original: always answers `{}` for an authenticated caller.'
+      tags:
+      - Users
+      operationId: updateCurrentUser
+      summary: Edit the signed-in user
+      description: 'Changes the username and/or the avatar; fields that are absent are left alone, unknown fields are rejected.
+        Usernames are lower-cased and follow the same rules as at registration. `avatar` is an `http(s)` URL (up to 512 characters);
+        `null` or `""` restores the default avatar. Returns the updated user like `GET /users/@me`. Limit: 20 per minute.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 32
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$
+                avatar:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 512
+                  format: uri
+            example:
+              username: new_name
+              avatar: https://example.com/me.png
       responses:
         '200':
-          description: Empty object.
-          content: { application/json: { schema: { type: object, maxProperties: 0 } } }
-        '401': { $ref: '#/components/responses/Error' }
+          description: The updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Username taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /users/{userId}:
     get:
-      tags: [Users]
+      tags:
+      - Users
       operationId: getUser
       summary: A user's public profile
       parameters:
-        - $ref: '#/components/parameters/userId'
+      - $ref: '#/components/parameters/userId'
       responses:
         '200':
           description: The user.
-          content: { application/json: { schema: { $ref: '#/components/schemas/PublicUser' } } }
-        '404': { description: 'Unknown or deleted user id.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '401': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '404':
+          description: Unknown or deleted user id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Error'
     delete:
-      tags: [Users]
+      tags:
+      - Users
       operationId: deleteUser
       summary: Soft-delete a user (staff only)
       description: |
         Requires the `STAFF` role (bit 1). Staff accounts cannot be deleted through this route. Sets `deleted`
         and `disabled`. Limit: 5 per minute.
       parameters:
-        - $ref: '#/components/parameters/userId'
+      - $ref: '#/components/parameters/userId'
       responses:
-        '204': { description: Deleted. }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Deleted.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /guilds:
+    post:
+      tags:
+      - Guilds
+      operationId: createGuild
+      summary: Create a guild
+      description: 'Creates a guild owned by the caller, with the caller as first member and a public `general` text channel.
+        At most 10 guilds per owner. Limit: 5 per minute.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                  description: Trimmed; counted in characters.
+                icon:
+                  type:
+                  - string
+                  - 'null'
+                  maxLength: 512
+                  format: uri
+                  description: '`http(s)` URL.'
+            example:
+              name: My guild
+      responses:
+        '201':
+          description: The new guild, with its channels.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Guild'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Too many guilds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /guilds/{guildId}:
     get:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: getGuild
       summary: A guild
       description: |
         Members get the full guild with channels. Everyone else gets only id, name, icon, member count and
         `deleted`. Limit: 40 per minute.
       parameters:
-        - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/guildId'
       responses:
         '200':
           description: The guild (full for members, public otherwise).
@@ -190,36 +402,49 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - { $ref: '#/components/schemas/Guild' }
-                  - { $ref: '#/components/schemas/PublicGuild' }
-        '404': { description: 'The guild does not exist.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '429': { $ref: '#/components/responses/Error' }
+                - $ref: '#/components/schemas/Guild'
+                - $ref: '#/components/schemas/PublicGuild'
+        '404':
+          description: The guild does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     delete:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: deleteGuild
-      summary: Delete a guild (switched off)
-      description: Always `429`, as in the original.
+      summary: Delete a guild
+      description: 'Owner only. The guild is soft-deleted: it disappears from the API but its data is kept. Limit: 5 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/guildId'
       responses:
-        '429': { $ref: '#/components/responses/Error' }
-  /guilds:
-    post:
-      tags: [Guilds]
-      operationId: createGuild
-      summary: Create a guild (switched off)
-      description: Always `429`, as in the original.
-      responses:
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /guilds/{guildId}/channels:
     get:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: listGuildChannels
       summary: Channels of a guild, 30 per page
       description: 'Members only. `page` defaults to 1. Limit: 40 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
-        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      - $ref: '#/components/parameters/guildId'
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
       responses:
         '200':
           description: One page of channels.
@@ -227,22 +452,38 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [currentPage, pages, channels]
+                required:
+                - currentPage
+                - pages
+                - channels
                 properties:
-                  currentPage: { type: integer }
-                  pages: { type: integer }
-                  channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
-        '404': { $ref: '#/components/responses/Error' }
-        '401': { description: 'Not a member of the guild.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '429': { $ref: '#/components/responses/Error' }
+                  currentPage:
+                    type: integer
+                  pages:
+                    type: integer
+                  channels:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Channel'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          description: Not a member of the guild.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /guilds/{guildId}/members:
     get:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: listGuildMembers
       summary: Members of a guild
       description: 'Wrapped in an object. Limit: 20 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/guildId'
       responses:
         '200':
           description: The members.
@@ -250,36 +491,64 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [members]
+                required:
+                - members
                 properties:
-                  members: { type: array, items: { $ref: '#/components/schemas/PublicUser' } }
-        '404': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  members:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicUser'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     post:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: joinGuild
       summary: Join a guild
       description: 'Adds the caller to the guild. Limit: 20 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/guildId'
       responses:
-        '202': { description: Joined (idempotent). No body. }
-        '404': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '202':
+          description: Joined (idempotent). No body.
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     delete:
-      tags: [Guilds]
+      tags:
+      - Guilds
       operationId: leaveGuild
-      summary: Leave a guild (switched off)
-      description: Always `429`, as in the original.
+      summary: Leave a guild
+      description: 'Removes the caller from the guild and from its private channels. The owner cannot leave (`409`): delete
+        the guild instead. `404` when the caller is not a member. Limit: 30 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/guildId'
       responses:
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Left.
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: The owner cannot leave.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /channels/{guildId}/{channelId}/messages:
     get:
-      tags: [Messages]
+      tags:
+      - Messages
       operationId: listMessages
       summary: Messages of a channel
       description: |
@@ -288,23 +557,48 @@ paths:
         first**. `currentPage` is only present for page-based requests. `after`, `before` and `around` are
         ordered by `(createdAt, id)` relative to the given message. Limit: 40 per minute.
       parameters:
-        - $ref: '#/components/parameters/guildId'
-        - $ref: '#/components/parameters/channelId'
-        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
-        - { name: after, in: query, description: Only messages newer than this message id., schema: { type: string } }
-        - { name: before, in: query, description: Only messages older than this message id., schema: { type: string } }
-        - { name: around, in: query, description: Window centred on this message id., schema: { type: string } }
+      - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/channelId'
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: after
+        in: query
+        description: Only messages newer than this message id.
+        schema:
+          type: string
+      - name: before
+        in: query
+        description: Only messages older than this message id.
+        schema:
+          type: string
+      - name: around
+        in: query
+        description: Window centred on this message id.
+        schema:
+          type: string
       responses:
         '200':
           description: Messages.
-          content: { application/json: { schema: { $ref: '#/components/schemas/MessagePage' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     post:
-      tags: [Messages]
+      tags:
+      - Messages
       operationId: sendMessage
       summary: Send a message
       description: |
@@ -312,56 +606,85 @@ paths:
         rewritten to `<@id>`. The message is broadcast as `MESSAGE_CREATE` to the channel and as `MENTION` to
         mentioned users. Limit: 300 per minute.
       parameters:
-        - $ref: '#/components/parameters/guildId'
-        - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/channelId'
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/NewMessage' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewMessage'
       responses:
         '200':
           description: The stored message.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { description: 'Not in the guild, or no access to the channel.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          description: Not in the guild, or no access to the channel.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /channels/{guildId}/{channelId}/{messageId}:
     get:
-      tags: [Messages]
+      tags:
+      - Messages
       operationId: getMessage
       summary: One message
       description: 'Limit: 600 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
-        - $ref: '#/components/parameters/channelId'
-        - $ref: '#/components/parameters/messageId'
+      - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/messageId'
       responses:
         '200':
           description: The message.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
-        '404': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /channels/{guildId}/{channelId}/messages/{messageId}:
     delete:
-      tags: [Messages]
+      tags:
+      - Messages
       operationId: deleteMessage
       summary: Delete a message
       description: 'Allowed for the author, the guild owner and staff. Broadcasts `MESSAGE_DELETE`. Limit: 30 per minute.'
       parameters:
-        - $ref: '#/components/parameters/guildId'
-        - $ref: '#/components/parameters/channelId'
-        - $ref: '#/components/parameters/messageId'
+      - $ref: '#/components/parameters/guildId'
+      - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/messageId'
       responses:
-        '204': { description: Deleted. }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /direct:
     get:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: listDirectChannels
       summary: Your direct-message channels
       description: 'Limit: 30 per minute.'
@@ -372,13 +695,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [channels]
+                required:
+                - channels
                 properties:
-                  channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  channels:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Channel'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     post:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: openDirectChannel
       summary: Open (or get) the direct-message channel with a user
       description: |
@@ -390,36 +720,54 @@ paths:
           application/json:
             schema:
               type: object
-              required: [userId]
+              required:
+              - userId
               properties:
-                userId: { type: string }
+                userId:
+                  type: string
       responses:
         '200':
           description: The channel.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Channel' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Channel'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /direct/{channelId}:
     get:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: getDirectChannel
       summary: A direct-message channel
       description: 'Only for its two members (`401` otherwise). Limit: 40 per minute.'
       parameters:
-        - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/channelId'
       responses:
         '200':
           description: The channel.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Channel' } } }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Channel'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /direct/{channelId}/messages:
     get:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: listDirectMessages
       summary: History of a direct-message channel
       description: |
@@ -428,10 +776,20 @@ paths:
         no envelope for (for example one it sent itself) comes without `ciphertext`. Also served at
         `/channels/@me/{channelId}/messages`. Limit: 40 per minute.
       parameters:
-        - $ref: '#/components/parameters/channelId'
-        - $ref: '#/components/parameters/deviceHeader'
-        - { name: before, in: query, description: Only messages older than this message id., schema: { type: string } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/deviceHeader'
+      - name: before
+        in: query
+        description: Only messages older than this message id.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
       responses:
         '200':
           description: Messages.
@@ -439,16 +797,29 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [messages, hasMore]
+                required:
+                - messages
+                - hasMore
                 properties:
-                  messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
-                  hasMore: { type: boolean, description: True when the page was full, so older messages may exist. }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Message'
+                  hasMore:
+                    type: boolean
+                    description: True when the page was full
+                    so older messages may exist.: null
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     post:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: sendDirectMessage
       summary: Send an end-to-end encrypted direct message
       description: |
@@ -458,59 +829,92 @@ paths:
         (or `GET /devices`), then send again. The server cannot read the message. It records no read receipt and
         no counter. Also served at `/channels/@me/{channelId}/messages`. Limit: 120 per minute.
       parameters:
-        - $ref: '#/components/parameters/channelId'
-        - $ref: '#/components/parameters/deviceHeader'
+      - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/deviceHeader'
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/NewEncryptedMessage' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewEncryptedMessage'
       responses:
         '201':
           description: Stored. The body is the message without ciphertext, with `frankingTag`.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
         '409':
           description: Device list is out of date (or the recipient has no devices).
-          content: { application/json: { schema: { $ref: '#/components/schemas/DeviceMismatch' } } }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceMismatch'
+        '429':
+          $ref: '#/components/responses/Error'
   /direct/{channelId}/messages/{messageId}:
     delete:
-      tags: [Direct messages]
+      tags:
+      - Direct messages
       operationId: deleteDirectMessage
       summary: Delete one of your direct messages
-      description: 'Author only. Sends `MESSAGE_DELETE` to both people. Also served at `/channels/@me/{channelId}/messages/{messageId}`. Limit: 30 per minute.'
+      description: 'Author only. Sends `MESSAGE_DELETE` to both people. Also served at `/channels/@me/{channelId}/messages/{messageId}`.
+        Limit: 30 per minute.'
       parameters:
-        - $ref: '#/components/parameters/channelId'
-        - $ref: '#/components/parameters/messageId'
+      - $ref: '#/components/parameters/channelId'
+      - $ref: '#/components/parameters/messageId'
       responses:
-        '204': { description: Deleted. }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /devices:
     post:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: registerDevice
       summary: Register this device and upload its public keys
       description: 'Up to 10 devices per user (`409` beyond that). Only public keys are sent. Limit: 10 per minute.'
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/NewDevice' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewDevice'
       responses:
         '201':
           description: The device.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Device' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     get:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: listDevices
       summary: Your devices
-      description: 'Includes how many one-time prekeys each device has left, so it knows when to upload more. Limit: 30 per minute.'
+      description: 'Includes how many one-time prekeys each device has left, so it knows when to upload more. Limit: 30 per
+        minute.'
       responses:
         '200':
           description: Devices.
@@ -518,32 +922,44 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [devices]
+                required:
+                - devices
                 properties:
-                  devices: { type: array, items: { $ref: '#/components/schemas/Device' } }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  devices:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Device'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /devices/{deviceId}:
     delete:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: removeDevice
       summary: Remove one of your devices
       description: 'Its keys and pending envelopes are deleted. Limit: 10 per minute.'
       parameters:
-        - $ref: '#/components/parameters/deviceId'
+      - $ref: '#/components/parameters/deviceId'
       responses:
-        '204': { description: Removed. }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /devices/{deviceId}/keys:
     put:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: refreshDeviceKeys
       summary: Rotate the signed prekey and add one-time prekeys
       description: 'All fields are optional. At most 200 one-time prekeys are kept per device. Limit: 30 per minute.'
       parameters:
-        - $ref: '#/components/parameters/deviceId'
+      - $ref: '#/components/parameters/deviceId'
       requestBody:
         required: true
         content:
@@ -551,9 +967,15 @@ paths:
             schema:
               type: object
               properties:
-                signedPreKey: { $ref: '#/components/schemas/SignedKey' }
-                kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
-                oneTimePreKeys: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OneTimeKey' } }
+                signedPreKey:
+                  $ref: '#/components/schemas/SignedKey'
+                kyberPreKey:
+                  $ref: '#/components/schemas/SignedKey'
+                oneTimePreKeys:
+                  type: array
+                  maxItems: 100
+                  items:
+                    $ref: '#/components/schemas/OneTimeKey'
       responses:
         '200':
           description: Remaining one-time prekeys.
@@ -561,23 +983,30 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [oneTimePreKeyCount]
+                required:
+                - oneTimePreKeyCount
                 properties:
-                  oneTimePreKeyCount: { type: integer }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  oneTimePreKeyCount:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /users/{userId}/keys:
     get:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: getUserKeys
       summary: Prekey bundles of a user (one per device)
       description: |
         Each call hands out and **consumes** one one-time prekey per device, so start a session once and keep it.
         You must share a guild with the user (or be that user), otherwise `403`. Limit: 60 per minute.
       parameters:
-        - $ref: '#/components/parameters/userId'
+      - $ref: '#/components/parameters/userId'
       responses:
         '200':
           description: Bundles.
@@ -585,17 +1014,28 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [userId, devices]
+                required:
+                - userId
+                - devices
                 properties:
-                  userId: { type: string }
-                  devices: { type: array, items: { $ref: '#/components/schemas/PreKeyBundle' } }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  userId:
+                    type: string
+                  devices:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PreKeyBundle'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /keys/backup:
     put:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: putKeyBackup
       summary: Store the encrypted key backup
       description: |
@@ -607,17 +1047,29 @@ paths:
           application/json:
             schema:
               type: object
-              required: [version, blob]
+              required:
+              - version
+              - blob
               properties:
-                version: { type: integer, minimum: 1, description: Client-defined format version. }
-                blob: { type: string, format: byte }
+                version:
+                  type: integer
+                  minimum: 1
+                  description: Client-defined format version.
+                blob:
+                  type: string
+                  format: byte
       responses:
-        '204': { description: Stored. }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Stored.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     get:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: getKeyBackup
       summary: Download the encrypted key backup
       responses:
@@ -627,25 +1079,41 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [version, blob, updatedAt]
+                required:
+                - version
+                - blob
+                - updatedAt
                 properties:
-                  version: { type: integer }
-                  blob: { type: string, format: byte }
-                  updatedAt: { type: string, format: date-time }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  version:
+                    type: integer
+                  blob:
+                    type: string
+                    format: byte
+                  updatedAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     delete:
-      tags: [Encryption]
+      tags:
+      - Encryption
       operationId: deleteKeyBackup
       summary: Delete the encrypted key backup
       responses:
-        '204': { description: Deleted (also when there was none). }
-        '401': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+        '204':
+          description: Deleted (also when there was none).
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /reports:
     post:
-      tags: [Reports]
+      tags:
+      - Reports
       operationId: reportMessage
       summary: Report a message
       description: |
@@ -656,7 +1124,10 @@ paths:
         Limit: 10 per minute.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/NewReport' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewReport'
       responses:
         '201':
           description: Report created.
@@ -664,34 +1135,50 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [id]
+                required:
+                - id
                 properties:
-                  id: { type: string }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '422': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  id:
+                    type: string
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /gif:
     get:
-      tags: [GIF]
+      tags:
+      - GIF
       operationId: listGifCategories
       summary: GIF categories
-      description: |
-        Same data as `/tenor` (an alias kept for older clients). Returns `{"tags": []}` when the provider has
-        no categories. Limit: 30 per minute per IP. The path to call is `gif.endpoint` from `GET /info`.
+      description: 'Returns `{"tags": []}` when the provider has no categories. Limit: 30 per minute per IP. The path to call
+        is `gif.endpoint` from `GET /info`.'
       security: []
       responses:
         '200':
           description: Categories.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifCategories' } } }
-        '429': { $ref: '#/components/responses/GifError' }
-        '502': { $ref: '#/components/responses/GifError' }
-        '503': { $ref: '#/components/responses/GifError' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GifCategories'
+        '429':
+          $ref: '#/components/responses/GifError'
+        '502':
+          $ref: '#/components/responses/GifError'
+        '503':
+          $ref: '#/components/responses/GifError'
     post:
-      tags: [GIF]
+      tags:
+      - GIF
       operationId: searchGifs
       summary: Search GIFs, or open a category
       description: |
@@ -707,53 +1194,50 @@ paths:
             schema:
               type: object
               properties:
-                query: { type: string }
-                path: { type: string, examples: ['/v2/search?q=happy&searchfield=/v2/search_suggestions/happy'] }
-                next: { type: string }
+                query:
+                  type: string
+                path:
+                  type: string
+                  examples:
+                  - /v2/search?q=happy&searchfield=/v2/search_suggestions/happy
+                next:
+                  type: string
       responses:
         '200':
           description: Results.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifSearch' } } }
-        '400': { $ref: '#/components/responses/GifError' }
-        '429': { $ref: '#/components/responses/GifError' }
-        '502': { $ref: '#/components/responses/GifError' }
-        '503': { $ref: '#/components/responses/GifError' }
-  /tenor:
-    get:
-      tags: [GIF]
-      operationId: listGifCategoriesLegacy
-      summary: Alias of GET /gif
-      security: []
-      responses:
-        '200':
-          description: Categories.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifCategories' } } }
-    post:
-      tags: [GIF]
-      operationId: searchGifsLegacy
-      summary: Alias of POST /gif
-      security: []
-      requestBody:
-        required: true
-        content: { application/json: { schema: { type: object } } }
-      responses:
-        '200':
-          description: Results.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifSearch' } } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GifSearch'
+        '400':
+          $ref: '#/components/responses/GifError'
+        '429':
+          $ref: '#/components/responses/GifError'
+        '502':
+          $ref: '#/components/responses/GifError'
+        '503':
+          $ref: '#/components/responses/GifError'
   /admin/gif:
     get:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: getGifSettings
       summary: Effective GIF provider settings (staff only)
       description: 'Also mounted at `/v1/admin/gif`. The API key is never returned, only `apiKeySet`. Limit: 30 per minute.'
       responses:
         '200':
           description: Settings.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GifSettings'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
     patch:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: patchGifSettings
       summary: Change the GIF provider at runtime (staff only)
       description: |
@@ -761,34 +1245,67 @@ paths:
         stored in PostgreSQL; other instances pick it up within 30 seconds. Unknown fields are rejected.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/GifSettingsPatch' } } }
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GifSettingsPatch'
       responses:
         '200':
           description: The new effective settings.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GifSettings'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
     delete:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: resetGifSettings
       summary: Drop the override and return to the environment settings (staff only)
       responses:
         '200':
           description: The effective settings, now from the environment.
-          content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GifSettings'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
   /admin/reports:
     get:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: listReports
       summary: Message reports (staff)
       description: 'Newest first. Limit: 60 per minute.'
       parameters:
-        - { name: status, in: query, schema: { type: string, enum: [open, actioned, dismissed] } }
-        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - actioned
+          - dismissed
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
       responses:
         '200':
           description: Reports.
@@ -796,36 +1313,60 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [reports, total, currentPage, pages]
+                required:
+                - reports
+                - total
+                - currentPage
+                - pages
                 properties:
-                  reports: { type: array, items: { $ref: '#/components/schemas/Report' } }
-                  total: { type: integer }
-                  currentPage: { type: integer }
-                  pages: { type: integer }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+                  reports:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Report'
+                  total:
+                    type: integer
+                  currentPage:
+                    type: integer
+                  pages:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /admin/reports/{reportId}:
     parameters:
-      - name: reportId
-        in: path
-        required: true
-        schema: { type: string }
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
     get:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: getReport
       summary: One report (staff)
       responses:
         '200':
           description: The report.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
     patch:
-      tags: [Admin]
+      tags:
+      - Admin
       operationId: resolveReport
       summary: Set a report's status and note (staff)
       requestBody:
@@ -834,468 +1375,890 @@ paths:
           application/json:
             schema:
               type: object
-              required: [status]
+              required:
+              - status
               properties:
-                status: { type: string, enum: [open, actioned, dismissed] }
-                note: { type: string, maxLength: 1000 }
+                status:
+                  type: string
+                  enum:
+                  - open
+                  - actioned
+                  - dismissed
+                note:
+                  type: string
+                  maxLength: 1000
       responses:
         '200':
           description: The updated report.
-          content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /ws:
     get:
-      tags: [Realtime]
+      tags:
+      - Realtime
       operationId: connectWebSocket
       summary: WebSocket upgrade
-      description: |
-        Upgrade to a native WebSocket (RFC 6455, JSON text frames). The token is sent in the first frame, not in
-        the URL. Protocol details are under `x-realtime`.
+      description: Upgrade to a native WebSocket (RFC 6455, JSON text frames). The token is sent in the first frame, not in
+        the URL. Use `wss://{host}/v1/ws`. See **Realtime protocol** in the API description.
       security: []
       responses:
-        '101': { description: Switching protocols. }
-        '400': { description: Not a WebSocket upgrade request. }
+        '101':
+          description: Switching protocols.
+        '400':
+          description: Not a WebSocket upgrade request.
 components:
   securitySchemes:
-    bearer:
+    bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Token from `/auth/login` or `/auth/register`.
+      description: 'Token from `POST /auth/login` or `POST /auth/register`, sent as `Authorization: Bearer <token>`. The same
+        token authenticates the WebSocket (see **Realtime protocol**).'
   parameters:
     userId:
       name: userId
       in: path
       required: true
-      schema: { type: string }
+      schema:
+        type: string
     guildId:
       name: guildId
       in: path
       required: true
-      schema: { type: string }
+      schema:
+        type: string
     channelId:
       name: channelId
       in: path
       required: true
-      schema: { type: string }
+      schema:
+        type: string
     messageId:
       name: messageId
       in: path
       required: true
-      schema: { type: string }
+      schema:
+        type: string
     deviceId:
       name: deviceId
       in: path
       required: true
-      schema: { type: string }
+      schema:
+        type: string
     deviceHeader:
       name: X-Delta-Device
       in: header
       description: Id of the calling device (from `POST /devices`). Required to send; optional to read.
-      schema: { type: string }
+      schema:
+        type: string
   responses:
     Error:
       description: Failure.
-      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     GifError:
       description: Failure. The body is a bare JSON string. `502` and others are relayed from the provider.
       content:
         application/json:
-          schema: { type: string }
+          schema:
+            type: string
           examples:
-            disabled: { summary: GIF route switched off (503), value: GIF search is not enabled }
-            upstream: { summary: Provider failed, value: GIF provider request failed }
+            disabled:
+              summary: GIF route switched off (503)
+              value: GIF search is not enabled
+            upstream:
+              summary: Provider failed
+              value: GIF provider request failed
   schemas:
     Error:
       type: object
       properties:
-        message: { type: string }
+        message:
+          type: string
     ServerInfo:
       type: object
-      required: [name, gif]
+      required:
+      - name
+      - gif
+      - api
       properties:
-        name: { type: string, maxLength: 40, description: From `SERVER_NAME`. }
+        name:
+          type: string
+          maxLength: 40
+          description: From `SERVER_NAME`.
         gif:
           type: object
-          required: [enabled, endpoint]
+          required:
+          - enabled
+          - endpoint
           properties:
-            enabled: { type: boolean }
-            provider: { type: string, description: Omitted when empty. }
-            endpoint: { type: string, pattern: '^/[\w\-./]*$', const: /gif }
+            enabled:
+              type: boolean
+            provider:
+              type: string
+              description: Omitted when empty.
+            endpoint:
+              type: string
+              description: Path of the GIF proxy, including the API version.
+              examples:
+              - /v1/gif
+        api:
+          type: object
+          required:
+          - version
+          - supported
+          properties:
+            version:
+              type: string
+              description: Default version, used for unversioned paths.
+              examples:
+              - v1
+            supported:
+              type: array
+              items:
+                type: string
+              description: All versions this server answers, newest first.
     RegisterBody:
       type: object
-      required: [username, password]
+      required:
+      - username
+      - password
       properties:
-        username: { type: string, minLength: 3, maxLength: 32 }
-        handle: { type: string }
-        password: { type: string, format: password }
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+        handle:
+          type: string
+        password:
+          type: string
+          format: password
     Credentials:
       type: object
-      required: [password]
+      required:
+      - password
       properties:
-        username: { type: string }
-        handle: { type: string }
-        password: { type: string, format: password }
+        username:
+          type: string
+        handle:
+          type: string
+        password:
+          type: string
+          format: password
     AuthResult:
       type: object
-      required: [token]
+      required:
+      - token
       properties:
-        token: { type: string }
-        message: { type: string }
+        token:
+          type: string
+        message:
+          type: string
     Roles:
       type: integer
       description: Bit field. `1` STAFF, `2` BOT, `4` VERIFIED.
     PublicUser:
       type: object
-      required: [id, username, avatar, roles, disabled, deleted, bot, system]
+      required:
+      - id
+      - username
+      - avatar
+      - roles
+      - disabled
+      - deleted
+      - bot
+      - system
       properties:
-        id: { type: string }
-        username: { type: string }
-        avatar: { type: string, description: Image URL, or an empty string. }
-        roles: { $ref: '#/components/schemas/Roles' }
-        disabled: { type: boolean }
-        deleted: { type: boolean }
-        bot: { type: boolean }
-        system: { type: boolean }
+        id:
+          type: string
+        username:
+          type: string
+        avatar:
+          type: string
+          description: Image URL
+          or an empty string.: null
+        roles:
+          $ref: '#/components/schemas/Roles'
+        disabled:
+          type: boolean
+        deleted:
+          type: boolean
+        bot:
+          type: boolean
+        system:
+          type: boolean
     Me:
       allOf:
-        - $ref: '#/components/schemas/PublicUser'
-        - type: object
-          required: [handle, password, guilds]
-          properties:
-            handle: { type: string }
-            password: { type: string, const: '********', description: Always masked. The hash is never sent. }
-            guilds: { type: array, items: { $ref: '#/components/schemas/Guild' } }
+      - $ref: '#/components/schemas/PublicUser'
+      - type: object
+        required:
+        - handle
+        - password
+        - guilds
+        properties:
+          handle:
+            type: string
+          password:
+            type: string
+            const: '********'
+            description: Always masked. The hash is never sent.
+          guilds:
+            type: array
+            items:
+              $ref: '#/components/schemas/Guild'
     ChannelType:
       type: integer
-      enum: [0, 1, 2]
+      enum:
+      - 0
+      - 1
+      - 2
       description: '`0` DM, `1` text, `2` voice.'
     Channel:
       type: object
-      required: [id, name, guildId, type, members, permissions, messages]
+      required:
+      - id
+      - name
+      - guildId
+      - type
+      - members
+      - permissions
+      - messages
       properties:
-        id: { type: string }
-        name: { type: string }
-        guildId: { type: [string, 'null'], description: Null for direct-message channels. }
-        type: { $ref: '#/components/schemas/ChannelType' }
-        members: { type: array, items: { type: string }, description: User ids with explicit access. }
-        permissions: { type: integer, description: 'Bit field. `1` PUBLIC (every guild member can read).' }
-        messages: { type: integer, description: Running message counter. }
+        id:
+          type: string
+        name:
+          type: string
+        guildId:
+          type:
+          - string
+          - 'null'
+          description: Null for direct-message channels.
+        type:
+          $ref: '#/components/schemas/ChannelType'
+        members:
+          type: array
+          items:
+            type: string
+          description: User ids with explicit access.
+        permissions:
+          type: integer
+          description: Bit field. `1` PUBLIC (every guild member can read).
+        messages:
+          type: integer
+          description: Running message counter.
         stickyMessage:
           $ref: '#/components/schemas/Message'
           description: Omitted when the channel has no sticky message.
     Guild:
       type: object
-      required: [id, name, icon, memberCount, members, ownerId, deleted, channels]
+      required:
+      - id
+      - name
+      - icon
+      - memberCount
+      - members
+      - ownerId
+      - deleted
+      - channels
       properties:
-        id: { type: string }
-        name: { type: string }
-        icon: { type: [string, 'null'] }
-        memberCount: { type: integer }
-        members: { type: array, items: { type: string } }
-        ownerId: { type: string }
-        deleted: { type: boolean }
-        channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+        id:
+          type: string
+        name:
+          type: string
+        icon:
+          type:
+          - string
+          - 'null'
+        memberCount:
+          type: integer
+        members:
+          type: array
+          items:
+            type: string
+        ownerId:
+          type: string
+        deleted:
+          type: boolean
+        channels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Channel'
     PublicGuild:
       type: object
-      required: [id, name, icon, memberCount, deleted]
+      required:
+      - id
+      - name
+      - icon
+      - memberCount
+      - deleted
       properties:
-        id: { type: string }
-        name: { type: string }
-        icon: { type: [string, 'null'] }
-        memberCount: { type: integer }
-        deleted: { type: boolean }
+        id:
+          type: string
+        name:
+          type: string
+        icon:
+          type:
+          - string
+          - 'null'
+        memberCount:
+          type: integer
+        deleted:
+          type: boolean
     Embed:
       type: object
-      required: [type]
+      required:
+      - type
       properties:
-        type: { type: string, enum: [image, video, link] }
-        title: { type: string }
-        url: { type: string }
-        description: { type: string }
-        thumbnail: { type: string }
+        type:
+          type: string
+          enum:
+          - image
+          - video
+          - link
+        title:
+          type: string
+        url:
+          type: string
+        description:
+          type: string
+        thumbnail:
+          type: string
         image:
           type: object
-          required: [url]
+          required:
+          - url
           properties:
-            url: { type: string }
-            width: { type: integer }
-            height: { type: integer }
+            url:
+              type: string
+            width:
+              type: integer
+            height:
+              type: integer
     Message:
       type: object
-      required: [id, content, embeds, system, author, channelId, guildId, ephemeral, createdAt, mentions]
+      required:
+      - id
+      - content
+      - embeds
+      - system
+      - author
+      - channelId
+      - guildId
+      - ephemeral
+      - createdAt
+      - mentions
       properties:
-        id: { type: string }
-        content: { type: string, description: 'Mentions are `<@id>`.' }
-        embeds: { type: array, items: { $ref: '#/components/schemas/Embed' } }
-        system: { type: boolean }
-        author: { $ref: '#/components/schemas/PublicUser' }
-        channelId: { type: string }
-        guildId: { type: [string, 'null'] }
-        ephemeral: { type: boolean }
-        createdAt: { type: string, format: date-time }
+        id:
+          type: string
+        content:
+          type: string
+          description: Mentions are `<@id>`.
+        embeds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Embed'
+        system:
+          type: boolean
+        author:
+          $ref: '#/components/schemas/PublicUser'
+        channelId:
+          type: string
+        guildId:
+          type:
+          - string
+          - 'null'
+        ephemeral:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
         mentions:
           type: object
           description: Mentioned user id mapped to the name to display.
-          additionalProperties: { type: string }
-        encrypted: { type: boolean, description: 'Only present (true) on end-to-end encrypted messages, whose `content` is always empty.' }
-        expiresAt: { type: string, format: date-time, description: Present on disappearing messages. }
-        frankingTag: { type: string, format: byte, description: 'Server tag used to verify reports. Encrypted messages only.' }
+          additionalProperties:
+            type: string
+        encrypted:
+          type: boolean
+          description: Only present (true) on end-to-end encrypted messages, whose `content` is always empty.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Present on disappearing messages.
+        frankingTag:
+          type: string
+          format: byte
+          description: Server tag used to verify reports. Encrypted messages only.
         ciphertext:
           $ref: '#/components/schemas/Ciphertext'
-          description: 'Your device''s envelope. Present on realtime events and when `X-Delta-Device` was sent.'
+          description: Your device's envelope. Present on realtime events and when `X-Delta-Device` was sent.
     Ciphertext:
       type: object
-      required: [deviceId, type, body]
+      required:
+      - deviceId
+      - type
+      - body
       properties:
-        deviceId: { type: string }
-        type: { type: integer, description: 'Client-defined envelope type (for example 1 for a whisper message, 3 for a prekey message).' }
-        body: { type: string, format: byte }
+        deviceId:
+          type: string
+        type:
+          type: integer
+          description: Client-defined envelope type (for example 1 for a whisper message, 3 for a prekey message).
+        body:
+          type: string
+          format: byte
     NewEncryptedMessage:
       type: object
-      required: [envelopes, commitment]
+      required:
+      - envelopes
+      - commitment
       properties:
         envelopes:
           type: array
           minItems: 1
           items:
             type: object
-            required: [deviceId, type, body]
+            required:
+            - deviceId
+            - type
+            - body
             properties:
-              deviceId: { type: string }
-              type: { type: integer, minimum: 0, maximum: 255 }
-              body: { type: string, format: byte, description: 'Up to 64 KiB. Pad plaintext before encrypting.' }
+              deviceId:
+                type: string
+              type:
+                type: integer
+                minimum: 0
+                maximum: 255
+              body:
+                type: string
+                format: byte
+                description: Up to 64 KiB. Pad plaintext before encrypting.
         commitment:
           type: string
           format: byte
-          description: '32 bytes: HMAC-SHA256(frankingKey, plaintext). The franking key is a random 32-byte value kept inside the encrypted payload.'
-        expiresIn: { type: integer, minimum: 5, maximum: 31536000, description: 'Seconds until the message disappears. 0 or absent: never.' }
+          description: '32 bytes: HMAC-SHA256(frankingKey, plaintext). The franking key is a random 32-byte value kept inside
+            the encrypted payload.'
+        expiresIn:
+          type: integer
+          minimum: 5
+          maximum: 31536000
+          description: 'Seconds until the message disappears. 0 or absent: never.'
     DeviceMismatch:
       type: object
-      required: [message, missing, extra]
+      required:
+      - message
+      - missing
+      - extra
       properties:
-        message: { type: string }
-        missing: { type: array, items: { type: string }, description: Devices that need an envelope but did not get one. }
-        extra: { type: array, items: { type: string }, description: Envelopes for devices that are not recipients. }
+        message:
+          type: string
+        missing:
+          type: array
+          items:
+            type: string
+          description: Devices that need an envelope but did not get one.
+        extra:
+          type: array
+          items:
+            type: string
+          description: Envelopes for devices that are not recipients.
     SignedKey:
       type: object
-      required: [id, publicKey, signature]
+      required:
+      - id
+      - publicKey
+      - signature
       properties:
-        id: { type: integer, minimum: 0 }
-        publicKey: { type: string, format: byte }
-        signature: { type: string, format: byte }
+        id:
+          type: integer
+          minimum: 0
+        publicKey:
+          type: string
+          format: byte
+        signature:
+          type: string
+          format: byte
     OneTimeKey:
       type: object
-      required: [id, publicKey]
+      required:
+      - id
+      - publicKey
       properties:
-        id: { type: integer, minimum: 0 }
-        publicKey: { type: string, format: byte }
+        id:
+          type: integer
+          minimum: 0
+        publicKey:
+          type: string
+          format: byte
     NewDevice:
       type: object
-      required: [registrationId, identityKey, signedPreKey]
+      required:
+      - registrationId
+      - identityKey
+      - signedPreKey
       properties:
-        name: { type: string, maxLength: 64 }
-        registrationId: { type: integer, minimum: 0 }
-        identityKey: { type: string, format: byte }
-        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
-        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
-        oneTimePreKeys: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OneTimeKey' } }
+        name:
+          type: string
+          maxLength: 64
+        registrationId:
+          type: integer
+          minimum: 0
+        identityKey:
+          type: string
+          format: byte
+        signedPreKey:
+          $ref: '#/components/schemas/SignedKey'
+        kyberPreKey:
+          $ref: '#/components/schemas/SignedKey'
+        oneTimePreKeys:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/OneTimeKey'
     Device:
       type: object
-      required: [id, name, registrationId, identityKey, signedPreKey, createdAt, lastSeenAt]
+      required:
+      - id
+      - name
+      - registrationId
+      - identityKey
+      - signedPreKey
+      - createdAt
+      - lastSeenAt
       properties:
-        id: { type: string }
-        name: { type: string }
-        registrationId: { type: integer }
-        identityKey: { type: string, format: byte }
-        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
-        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
-        createdAt: { type: string, format: date-time }
-        lastSeenAt: { type: string, format: date-time }
-        oneTimePreKeyCount: { type: integer }
+        id:
+          type: string
+        name:
+          type: string
+        registrationId:
+          type: integer
+        identityKey:
+          type: string
+          format: byte
+        signedPreKey:
+          $ref: '#/components/schemas/SignedKey'
+        kyberPreKey:
+          $ref: '#/components/schemas/SignedKey'
+        createdAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        oneTimePreKeyCount:
+          type: integer
     PreKeyBundle:
       type: object
-      required: [deviceId, registrationId, identityKey, signedPreKey]
+      required:
+      - deviceId
+      - registrationId
+      - identityKey
+      - signedPreKey
       properties:
-        deviceId: { type: string }
-        registrationId: { type: integer }
-        identityKey: { type: string, format: byte }
-        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
-        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
+        deviceId:
+          type: string
+        registrationId:
+          type: integer
+        identityKey:
+          type: string
+          format: byte
+        signedPreKey:
+          $ref: '#/components/schemas/SignedKey'
+        kyberPreKey:
+          $ref: '#/components/schemas/SignedKey'
         oneTimePreKey:
           $ref: '#/components/schemas/OneTimeKey'
           description: Omitted when the device has none left.
     NewReport:
       type: object
-      required: [channelId, messageId, category]
+      required:
+      - channelId
+      - messageId
+      - category
       properties:
-        channelId: { type: string }
-        messageId: { type: string }
-        category: { type: string, enum: [spam, harassment, hate, sexual, violence, illegal, other] }
-        reason: { type: string, maxLength: 500 }
-        context: { type: string, maxLength: 2000, description: Free text the reporter adds, for example nearby messages. }
-        plaintext: { type: string, format: byte, description: 'Encrypted messages only: the decrypted message, as the sender wrote it (up to 64 KiB).' }
-        frankingKey: { type: string, format: byte, description: 'Encrypted messages only: the 32-byte franking key from the decrypted payload.' }
+        channelId:
+          type: string
+        messageId:
+          type: string
+        category:
+          type: string
+          enum:
+          - spam
+          - harassment
+          - hate
+          - sexual
+          - violence
+          - illegal
+          - other
+        reason:
+          type: string
+          maxLength: 500
+        context:
+          type: string
+          maxLength: 2000
+          description: Free text the reporter adds
+          for example nearby messages.: null
+        plaintext:
+          type: string
+          format: byte
+          description: 'Encrypted messages only: the decrypted message, as the sender wrote it (up to 64 KiB).'
+        frankingKey:
+          type: string
+          format: byte
+          description: 'Encrypted messages only: the 32-byte franking key from the decrypted payload.'
     Report:
       type: object
-      required: [id, messageId, channelId, guildId, reporter, accused, category, reason, context, encrypted, verified, evidence, status, note, createdAt]
+      required:
+      - id
+      - messageId
+      - channelId
+      - guildId
+      - reporter
+      - accused
+      - category
+      - reason
+      - context
+      - encrypted
+      - verified
+      - evidence
+      - status
+      - note
+      - createdAt
       properties:
-        id: { type: string }
-        messageId: { type: string }
-        channelId: { type: string }
-        guildId: { type: [string, 'null'] }
-        reporter: { $ref: '#/components/schemas/PublicUser' }
-        accused: { $ref: '#/components/schemas/PublicUser' }
-        category: { type: string }
-        reason: { type: string }
-        context: { type: string }
-        encrypted: { type: boolean }
-        verified: { type: boolean, description: True when the evidence matched the server's records (franking check or the server's own copy). }
-        evidence: { type: string, description: Text of the reported message. }
-        status: { type: string, enum: [open, actioned, dismissed] }
-        note: { type: string }
-        resolvedBy: { type: string }
-        resolvedAt: { type: string, format: date-time }
-        createdAt: { type: string, format: date-time }
+        id:
+          type: string
+        messageId:
+          type: string
+        channelId:
+          type: string
+        guildId:
+          type:
+          - string
+          - 'null'
+        reporter:
+          $ref: '#/components/schemas/PublicUser'
+        accused:
+          $ref: '#/components/schemas/PublicUser'
+        category:
+          type: string
+        reason:
+          type: string
+        context:
+          type: string
+        encrypted:
+          type: boolean
+        verified:
+          type: boolean
+          description: True when the evidence matched the server's records (franking check or the server's own copy).
+        evidence:
+          type: string
+          description: Text of the reported message.
+        status:
+          type: string
+          enum:
+          - open
+          - actioned
+          - dismissed
+        note:
+          type: string
+        resolvedBy:
+          type: string
+        resolvedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
     NewMessage:
       type: object
       description: At least one of `content` or `embeds`.
       properties:
-        content: { type: string }
-        embeds: { type: array, items: { $ref: '#/components/schemas/Embed' } }
-        ephemeral: { type: boolean }
+        content:
+          type: string
+        embeds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Embed'
+        ephemeral:
+          type: boolean
     MessagePage:
       type: object
-      required: [pages, messages]
+      required:
+      - pages
+      - messages
       properties:
-        currentPage: { type: integer, description: Only for page-based requests. }
-        pages: { type: integer }
-        messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+        currentPage:
+          type: integer
+          description: Only for page-based requests.
+        pages:
+          type: integer
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
     GifCategories:
       type: object
-      required: [tags]
+      required:
+      - tags
       properties:
         tags:
           type: array
           items:
             type: object
             properties:
-              name: { type: string }
-              searchterm: { type: string }
-              path: { type: string }
-              image: { type: string }
+              name:
+                type: string
+              searchterm:
+                type: string
+              path:
+                type: string
+              image:
+                type: string
     GifSearch:
       type: object
-      required: [results]
+      required:
+      - results
       description: The provider's answer, passed through. Tenor v2 shape.
       properties:
-        next: { type: string }
+        next:
+          type: string
         results:
           type: array
           items:
             type: object
-            required: [id, media_formats]
+            required:
+            - id
+            - media_formats
             properties:
-              id: { type: string }
-              title: { type: string }
-              content_description: { type: string }
-              url: { type: string }
-              itemurl: { type: string }
-              preview: { type: string }
+              id:
+                type: string
+              title:
+                type: string
+              content_description:
+                type: string
+              url:
+                type: string
+              itemurl:
+                type: string
+              preview:
+                type: string
               media_formats:
                 type: object
                 additionalProperties:
                   type: object
                   properties:
-                    url: { type: string }
-                    dims: { type: array, items: { type: integer }, minItems: 2, maxItems: 2 }
-                    duration: { type: number }
-                    size: { type: integer }
+                    url:
+                      type: string
+                    dims:
+                      type: array
+                      items:
+                        type: integer
+                      minItems: 2
+                      maxItems: 2
+                    duration:
+                      type: number
+                    size:
+                      type: integer
     GifSettings:
       type: object
       properties:
-        enabled: { type: boolean }
-        provider: { type: string, maxLength: 40 }
-        baseUrl: { type: string, description: Origin only. }
-        apiKeySet: { type: boolean }
-        keyParam: { type: string }
-        keyHeader: { type: string }
-        searchPath: { type: string }
-        searchParams: { type: string }
-        queryParam: { type: string }
-        nextParam: { type: string }
-        categoriesPath: { type: string }
-        categoriesParams: { type: string }
-        source: { type: string, enum: [environment, override] }
+        enabled:
+          type: boolean
+        provider:
+          type: string
+          maxLength: 40
+        baseUrl:
+          type: string
+          description: Origin only.
+        apiKeySet:
+          type: boolean
+        keyParam:
+          type: string
+        keyHeader:
+          type: string
+        searchPath:
+          type: string
+        searchParams:
+          type: string
+        queryParam:
+          type: string
+        nextParam:
+          type: string
+        categoriesPath:
+          type: string
+        categoriesParams:
+          type: string
+        source:
+          type: string
+          enum:
+          - environment
+          - override
     GifSettingsPatch:
       type: object
       additionalProperties: false
       properties:
-        enabled: { type: boolean }
-        provider: { type: string, maxLength: 40 }
-        baseUrl: { type: string, description: 'http(s) origin without credentials, path or query.' }
-        apiKey: { type: string, writeOnly: true }
-        keyParam: { type: string, pattern: '^\w{0,32}$' }
-        keyHeader: { type: string, pattern: '^[A-Za-z0-9-]{0,64}$' }
-        searchPath: { type: string, description: 'Starts with `/`, no query, no `..`.' }
-        searchParams: { type: string, description: Default query string for searches. }
-        queryParam: { type: string }
-        nextParam: { type: string }
-        categoriesPath: { type: string, description: Empty means the provider has no categories. }
-        categoriesParams: { type: string }
-
-# ---------------------------------------------------------------------------------------------------
-x-realtime:
-  transport: 'Native WebSocket (not socket.io). Path `/ws`, JSON text frames `{ "op": <int>, "d": <any> }`.'
-  handshake: |
-    1. Client opens `wss://<host>/ws`.
-    2. Within 10 seconds the client sends `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>", "deviceId": "<optional>" } }` (IDENTIFY).
-       `deviceId` is needed to receive end-to-end encrypted direct messages.
-    3. On failure the server closes with code `4001`, or `4004` when `deviceId` is not one of the user's devices.
-    4. On success the server sends HELLO.
-  keepalive: The server sends a WebSocket ping every 5 seconds and drops the client if no pong arrives within 4 seconds. Browsers answer automatically.
-  backpressure: Each client has a 64-frame send buffer; a client that falls behind is disconnected.
-  opcodes:
-    0: { name: HELLO, direction: server to client, d: '{ unreadMessages: { <channel id>: <count, capped at 150> } }' }
-    1: { name: JOIN, direction: client to server, d: '{ channels: [channel id, ...] }  Only channel ids (prefix c) are accepted.' }
-    2: { name: LEAVE, direction: client to server, d: '{ channels: [channel id, ...] }' }
-    3: { name: MESSAGE_CREATE, direction: server to client, d: Message, notes: 'Direct messages arrive only on the recipient devices connected with their deviceId, each with its own `ciphertext`.' }
-    5: { name: MESSAGE_DELETE, direction: server to client, d: '{ id: message id, channelId? }', notes: 'channelId is included for direct messages.' }
-    6: { name: MENTION, direction: server to client, d: Message, notes: Sent only to a mentioned user. }
-    7: { name: IDENTIFY, direction: client to server, d: '{ type: Bearer, token, deviceId? }' }
-  notes: 'Opcode 4 (MESSAGE_UPDATE in the client contract) is not sent: this server has no edit route.'
-x-client-compat:
-  summary: 'Differences from the client''s contract (`docs/openapi.yaml`, branch redesign-custody-log). Checked against a running server.'
-  differences:
-    - topic: 'GET /donate'
-      client: 'Optional host donation link.'
-      server: 'Not implemented; the client shows no host link.'
-    - topic: 'Not found on GET /users/{userId}'
-      client: 'Lists 400.'
-      server: 'Answers 404. The client only calls this route with DELETE, so nothing depends on it.'
-    - topic: 'GET /users/@me `password`'
-      client: 'Must never be included.'
-      server: 'Included as the fixed string `********`, as in the original server.'
-    - topic: 'PublicUser.handle, PublicUser.avatar'
-      client: 'Optional `handle`; `avatar` is a URL or null.'
-      server: '`handle` only on `/users/@me`; `avatar` is a URL or an empty string.'
-    - topic: 'Message.readBy'
-      client: 'Optional.'
-      server: 'Not returned.'
-    - topic: 'Channel.guildId, Channel.type'
-      client: 'Documented as not sent.'
-      server: 'Sent (extra fields are ignored by the client).'
-    - topic: 'Channel.stickyMessage'
-      client: 'Optional object.'
-      server: 'Omitted when there is none, never null.'
-    - topic: 'GIF endpoint'
-      client: 'Falls back to `/tenor` when `/info` is missing.'
-      server: 'Advertises `/gif`; `/tenor` still works.'
-    - topic: 'Routes only the server has'
-      server: '`/admin/gif`, `/admin/reports`, `/gif`, `/ip`, `PATCH /users/@me`, `/devices`, `/keys/backup`, `/reports`, `/direct`, `/users/{userId}/keys`. `POST /guilds`, `DELETE /guilds/{guildId}` and `DELETE /guilds/{guildId}/members` always answer 429.'
-    - topic: 'Realtime'
-      server: 'Matches the client contract: native WebSocket, IDENTIFY within 10 s or close 4001, JOIN reply `{ joined }`, MENTION sent just before MESSAGE_CREATE. MESSAGE_UPDATE is never sent.'
+        enabled:
+          type: boolean
+        provider:
+          type: string
+          maxLength: 40
+        baseUrl:
+          type: string
+          description: http(s) origin without credentials, path or query.
+        apiKey:
+          type: string
+          writeOnly: true
+        keyParam:
+          type: string
+          pattern: ^\w{0,32}$
+        keyHeader:
+          type: string
+          pattern: ^[A-Za-z0-9-]{0,64}$
+        searchPath:
+          type: string
+          description: Starts with `/`, no query, no `..`.
+        searchParams:
+          type: string
+          description: Default query string for searches.
+        queryParam:
+          type: string
+        nextParam:
+          type: string
+        categoriesPath:
+          type: string
+          description: Empty means the provider has no categories.
+        categoriesParams:
+          type: string
+x-tagGroups:
+- name: Getting started
+  tags:
+  - Server
+  - Auth
+- name: Chat
+  tags:
+  - Users
+  - Guilds
+  - Messages
+  - GIF
+  - Realtime
+- name: Private messaging
+  tags:
+  - Direct messages
+  - Encryption
+  - Reports
+- name: Administration
+  tags:
+  - Admin

@@ -129,3 +129,15 @@ func (s *Store) SoftDeleteUser(ctx context.Context, id string) error {
 	}
 	return tx.Commit(ctx)
 }
+
+// UpdateUserProfile changes the username and/or avatar (nil keeps the value).
+// ErrConflict means the username is taken.
+func (s *Store) UpdateUserProfile(ctx context.Context, id string, username, avatar *string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE users SET username = COALESCE($2, username), avatar = COALESCE($3, avatar) WHERE id = $1`,
+		id, username, avatar)
+	if isUniqueViolation(err) {
+		return ErrConflict
+	}
+	return err
+}

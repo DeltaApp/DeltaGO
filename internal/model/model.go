@@ -11,7 +11,7 @@ const (
 	RoleVerified = 1 << 2 // user (whether bot or not) is verified
 )
 
-// ChannelType mirrors the original ChannelTypes enum.
+// ChannelType is the kind of a channel.
 type ChannelType int
 
 const (

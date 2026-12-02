@@ -296,9 +296,9 @@ func TestFromEnv(t *testing.T) {
 	if err != nil || s.Enabled || s.Provider != "Tenor" {
 		t.Fatalf("empty env: %v %+v", err, s)
 	}
-	s, err = FromEnv(env(map[string]string{"TENOR_API_KEY": "k"}))
+	s, err = FromEnv(env(map[string]string{"GIF_API_KEY": "k"}))
 	if err != nil || !s.Enabled || s.APIKey != "k" {
-		t.Fatalf("legacy key alias: %v %+v", err, s)
+		t.Fatalf("key alone enables the default provider: %v %+v", err, s)
 	}
 	s, err = FromEnv(env(map[string]string{
 		"GIF_BASE_URL": "https://api.example.com", "GIF_PROVIDER": "Example", "GIF_ENABLED": "true",

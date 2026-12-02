@@ -1,8 +1,8 @@
 // Package auth issues and verifies API tokens.
 //
 // Tokens are HS256 JWTs signed with a server secret (JWT_SECRET) and are
-// always signature-verified. They carry only the user id and handle; unlike
-// the original they never embed the password hash.
+// always signature-verified. They carry only the user id and handle, never
+// the password hash.
 package auth
 
 import (

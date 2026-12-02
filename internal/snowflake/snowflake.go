@@ -1,7 +1,7 @@
 // Package snowflake generates Discord-style ids with a one-letter type prefix:
 // u user, c channel, g guild, m message.
 //
-// Layout of the numeric part (same as the original implementation):
+// Layout of the numeric part:
 // (unix seconds - Epoch) << 22 | worker << 17 | sequence << 12 | 12 random bits.
 // Worker and sequence are always zero.
 package snowflake
@@ -24,8 +24,8 @@ var (
 	nowFunc = defaultNow
 )
 
-// timestamp keeps timestamps from going backwards if the clock does, using
-// the same reflection trick as the original (2*last - ts).
+// timestamp keeps timestamps from going backwards if the clock does, by
+// reflecting around the last value (2*last - ts).
 func timestamp() int64 {
 	mu.Lock()
 	defer mu.Unlock()

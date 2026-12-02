@@ -1,4 +1,4 @@
-// Package rediscache adapts go-redis to the tenor.Cache interface.
+// Package rediscache adapts go-redis to the gif.Cache interface.
 package rediscache
 
 import (

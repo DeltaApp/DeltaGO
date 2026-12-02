@@ -146,11 +146,31 @@ func (s *Store) AddGuildMember(ctx context.Context, guildID, userID string) erro
 	return err
 }
 
-// RemoveGuildMember removes the user from the guild. It is idempotent.
-func (s *Store) RemoveGuildMember(ctx context.Context, guildID, userID string) error {
-	_, err := s.pool.Exec(ctx,
-		`DELETE FROM guild_members WHERE guild_id = $1 AND user_id = $2`, guildID, userID)
-	return err
+// RemoveGuildMember removes the user from the guild and from the private
+// channels of that guild. It is idempotent and reports whether the user was a member.
+func (s *Store) RemoveGuildMember(ctx context.Context, guildID, userID string) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	tag, err := tx.Exec(ctx, `DELETE FROM guild_members WHERE guild_id = $1 AND user_id = $2`, guildID, userID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM channel_members WHERE user_id = $2 AND channel_id IN (SELECT id FROM channels WHERE guild_id = $1)`,
+		guildID, userID); err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, tx.Commit(ctx)
+}
+
+// CountOwnedGuilds counts the guilds the user owns that are not deleted.
+func (s *Store) CountOwnedGuilds(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM guilds WHERE owner_id = $1 AND NOT deleted`, userID).Scan(&n)
+	return n, err
 }
 
 // CreateGuild creates a guild owned by ownerID with the owner as its first

@@ -202,7 +202,7 @@ var badKeyChars = regexp.MustCompile(`\W`)
 
 // ParsePath checks a client-supplied path such as "/v2/search?q=cats&pos=x"
 // and returns its query parameters. The path part must be the configured
-// search path (or Tenor's /v2/search, which older clients send), parameter
+// search path (or Tenor's /v2/search, the path Tenor's own category answers use), parameter
 // names must be word characters, the last value of a repeated name wins and
 // the provider's key parameter is dropped: the server always uses its own key.
 func (c Settings) ParsePath(input string) (url.Values, bool) {

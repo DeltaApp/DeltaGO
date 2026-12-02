@@ -25,7 +25,7 @@ import (
 	"deltaapp.net/server/internal/model"
 )
 
-// Opcodes. 0-5 match the original; 6 and 7 are new for the native protocol.
+// Opcodes of the realtime protocol.
 const (
 	OpHello         = 0
 	OpJoin          = 1

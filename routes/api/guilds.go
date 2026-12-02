@@ -1,8 +1,10 @@
-package v1
+package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,13 +22,10 @@ func addGuildRoutes(g *gin.RouterGroup, d *app.Deps) {
 	// Members.
 	g.GET("/:guildId/members", httpx.RateLimit(20), getMembers(d))
 	g.POST("/:guildId/members", httpx.RateLimit(20), joinGuild(d))
-	// TODO: enable (limit 0 keeps these routes switched off, as in the original)
-	g.DELETE("/:guildId/members", httpx.RateLimit(0), leaveGuild(d)) // 30
+	g.DELETE("/:guildId/members", httpx.RateLimit(30), leaveGuild(d))
 
-	// Guild create/delete exist in the original source but were never mounted
-	// and are rate-limited to 0; kept switched off the same way.
-	g.POST("", httpx.RateLimit(0), createGuild(d))            // 5
-	g.DELETE("/:guildId", httpx.RateLimit(0), deleteGuild(d)) // 5
+	g.POST("", httpx.RateLimit(5), createGuild(d))
+	g.DELETE("/:guildId", httpx.RateLimit(5), deleteGuild(d))
 }
 
 // getGuild returns public info to everyone and full data to members.
@@ -38,7 +37,6 @@ func getGuild(d *app.Deps) gin.HandlerFunc {
 			httpx.ServerError(c, err)
 			return
 		}
-		// If guild does not exist return "Bad Request"
 		if guild == nil {
 			httpx.Fail(c, http.StatusNotFound)
 			return
@@ -184,7 +182,8 @@ func joinGuild(d *app.Deps) gin.HandlerFunc {
 	}
 }
 
-// leaveGuild removes the current user from the guild.
+// leaveGuild removes the caller from the guild. The owner cannot leave: the
+// guild would have nobody in charge, so the owner deletes it instead.
 func leaveGuild(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := httpx.CurrentUser(c)
@@ -202,22 +201,44 @@ func leaveGuild(d *app.Deps) gin.HandlerFunc {
 			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
-		// TODO: implement a permissions system (the original also read a
-		// memberId from the body but always removed the caller).
-		if err := d.Store.RemoveGuildMember(ctx, guild.ID, user.ID); err != nil {
+		if guild.OwnerID == user.ID {
+			httpx.FailMsg(c, http.StatusConflict, "The owner cannot leave the guild; delete it instead")
+			return
+		}
+		was, err := d.Store.RemoveGuildMember(ctx, guild.ID, user.ID)
+		if err != nil {
 			httpx.ServerError(c, err)
 			return
 		}
-		c.Status(http.StatusOK)
+		if !was {
+			httpx.Fail(c, http.StatusNotFound) // not a member
+			return
+		}
+		c.Status(http.StatusNoContent)
 	}
 }
+
+const (
+	maxGuildNameLen   = 40
+	maxOwnedGuilds    = 10
+	maxImageURLLength = 512
+)
 
 type createGuildBody struct {
 	Name string  `json:"name"`
 	Icon *string `json:"icon"`
 }
 
-// createGuild creates a guild owned by the caller.
+// validImageURL accepts an absolute http(s) URL of reasonable length.
+func validImageURL(s string) bool {
+	if len(s) == 0 || len(s) > maxImageURLLength {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+// createGuild creates a guild owned by the caller, with a public #general channel.
 func createGuild(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := httpx.CurrentUser(c)
@@ -226,16 +247,32 @@ func createGuild(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 		var body createGuildBody
-		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		if err := c.ShouldBindJSON(&body); err != nil {
 			httpx.Fail(c, http.StatusBadRequest)
 			return
 		}
-		guild, err := d.Store.CreateGuild(c.Request.Context(), strings.TrimSpace(body.Name), body.Icon, user.ID)
+		name := strings.TrimSpace(body.Name)
+		if n := utf8.RuneCountInString(name); n < 1 || n > maxGuildNameLen ||
+			(body.Icon != nil && !validImageURL(*body.Icon)) {
+			httpx.Fail(c, http.StatusBadRequest)
+			return
+		}
+		ctx := c.Request.Context()
+		owned, err := d.Store.CountOwnedGuilds(ctx, user.ID)
+		if err != nil {
+			httpx.ServerError(c, err)
+			return
+		}
+		if owned >= maxOwnedGuilds {
+			httpx.FailMsg(c, http.StatusConflict, "Too many guilds")
+			return
+		}
+		guild, err := d.Store.CreateGuild(ctx, name, body.Icon, user.ID)
 		if err != nil || guild == nil {
 			httpx.ServerError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, format.GuildOf(guild))
+		c.JSON(http.StatusCreated, format.GuildOf(guild))
 	}
 }
 
@@ -253,15 +290,18 @@ func deleteGuild(d *app.Deps) gin.HandlerFunc {
 			httpx.ServerError(c, err)
 			return
 		}
-		if guild == nil || guild.OwnerID != user.ID {
-			httpx.Fail(c, http.StatusUnauthorized)
+		if guild == nil {
+			httpx.Fail(c, http.StatusNotFound)
 			return
 		}
-		// TODO: make it delete automatically after 14 days or alert an admin for deletion.
+		if guild.OwnerID != user.ID {
+			httpx.Fail(c, http.StatusForbidden)
+			return
+		}
 		if err := d.Store.MarkGuildDeleted(ctx, guild.ID); err != nil {
 			httpx.ServerError(c, err)
 			return
 		}
-		c.Status(http.StatusAccepted)
+		c.Status(http.StatusNoContent)
 	}
 }

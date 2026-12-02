@@ -27,10 +27,12 @@ func TestOpenAPIListsEveryRoute(t *testing.T) {
 	got := map[string]bool{}
 	for _, ro := range r.Routes() {
 		p := ro.Path
-		// served twice (/v1 prefix), internal helpers and static files
-		if strings.HasPrefix(p, "/v1") || strings.HasPrefix(p, "/app") || strings.HasPrefix(p, "/images") {
+		// static files are not part of the API description
+		if strings.HasPrefix(p, "/images") {
 			continue
 		}
+		// the spec lists paths relative to its server URL, which ends in /v1
+		p = strings.TrimPrefix(p, "/v1")
 		got[strings.ToLower(ro.Method)+" "+param.ReplaceAllString(p, "{$1}")] = true
 	}
 	// The file is plain block YAML: inside "paths:", paths sit at two spaces of

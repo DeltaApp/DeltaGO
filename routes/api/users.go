@@ -1,7 +1,10 @@
-package v1
+package api
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -9,6 +12,7 @@ import (
 	"deltaapp.net/server/internal/format"
 	"deltaapp.net/server/internal/httpx"
 	"deltaapp.net/server/internal/model"
+	"deltaapp.net/server/internal/store"
 )
 
 func addUserRoutes(g *gin.RouterGroup, d *app.Deps) {
@@ -54,15 +58,71 @@ func getUser(d *app.Deps) gin.HandlerFunc {
 	}
 }
 
-// patchMe is a placeholder, as in the original.
-func patchMe(_ *app.Deps) gin.HandlerFunc {
+// patchMe changes the caller's username and/or avatar and returns the updated
+// private user. Fields that are absent are left alone.
+func patchMe(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if httpx.CurrentUser(c) == nil {
+		me := httpx.CurrentUser(c)
+		if me == nil {
 			httpx.Fail(c, http.StatusUnauthorized)
 			return
 		}
-		// TODO: handle editing the user & return the new user
-		c.JSON(http.StatusOK, gin.H{})
+		var raw map[string]json.RawMessage
+		if err := c.ShouldBindJSON(&raw); err != nil || len(raw) == 0 {
+			httpx.Fail(c, http.StatusBadRequest)
+			return
+		}
+		var username, avatar *string
+		for k, v := range raw {
+			switch k {
+			case "username":
+				var s string
+				if json.Unmarshal(v, &s) != nil {
+					httpx.Fail(c, http.StatusBadRequest)
+					return
+				}
+				s = strings.ToLower(s)
+				if !model.ValidUsername(s) {
+					httpx.FailMsg(c, http.StatusBadRequest, "Invalid username.")
+					return
+				}
+				username = &s
+			case "avatar":
+				var s *string
+				if json.Unmarshal(v, &s) != nil || (s != nil && *s != "" && !validImageURL(*s)) {
+					httpx.Fail(c, http.StatusBadRequest)
+					return
+				}
+				def := model.DefaultAvatar(d.Cfg.APIOrigin, me.ID)
+				if s != nil && *s != "" {
+					def = *s
+				}
+				avatar = &def
+			default:
+				httpx.FailMsg(c, http.StatusBadRequest, "Unknown field "+k)
+				return
+			}
+		}
+		ctx := c.Request.Context()
+		if err := d.Store.UpdateUserProfile(ctx, me.ID, username, avatar); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				httpx.FailMsg(c, http.StatusConflict, "Username taken.")
+				return
+			}
+			httpx.ServerError(c, err)
+			return
+		}
+		updated, err := d.Store.UserByID(ctx, me.ID)
+		if err != nil || updated == nil {
+			httpx.ServerError(c, err)
+			return
+		}
+		guilds, err := d.Store.GuildsForUser(ctx, me.ID)
+		if err != nil {
+			httpx.ServerError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, format.MeUser(updated, guilds))
 	}
 }
 

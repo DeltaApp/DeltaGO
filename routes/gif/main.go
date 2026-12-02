@@ -14,18 +14,15 @@ import (
 	"deltaapp.net/server/internal/httpx"
 )
 
-// Endpoint is the path advertised in GET /info.
+// Endpoint is the proxy path inside the versioned API.
 const Endpoint = "/gif"
 
-// AddGifRoutes registers the proxy at /gif and at /tenor (the path older
-// clients use when a server has no /info), plus GET /info.
-func AddGifRoutes(r *gin.Engine, d *app.Deps) {
-	for _, base := range []string{Endpoint, "/tenor"} {
-		g := r.Group(base, httpx.RateLimit(30))
-		g.POST("", search(d))
-		g.GET("", categories(d))
-	}
-	r.GET("/info", info(d))
+// AddGifRoutes registers the proxy at /gif, plus GET /info, on the versioned group g.
+func AddGifRoutes(g *gin.RouterGroup, d *app.Deps) {
+	p := g.Group(Endpoint, httpx.RateLimit(30))
+	p.POST("", search(d))
+	p.GET("", categories(d))
+	g.GET("/info", info(d))
 }
 
 // AddAdminRoutes registers the staff-only GIF settings API on g, which must
@@ -40,11 +37,17 @@ func AddAdminRoutes(g *gin.RouterGroup, d *app.Deps) {
 func info(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		enabled, provider := d.Gif.Info()
-		g := gin.H{"enabled": enabled, "endpoint": Endpoint}
+		// the advertised endpoint names the version, so a client keeps using
+		// the version it was built for even after a newer default appears
+		g := gin.H{"enabled": enabled, "endpoint": "/" + httpx.APIVersion + Endpoint}
 		if provider != "" {
 			g["provider"] = provider
 		}
-		c.JSON(http.StatusOK, gin.H{"name": d.Cfg.ServerName, "gif": g})
+		c.JSON(http.StatusOK, gin.H{
+			"name": d.Cfg.ServerName,
+			"gif":  g,
+			"api":  gin.H{"version": httpx.APIVersion, "supported": httpx.SupportedAPIVersions},
+		})
 	}
 }
 

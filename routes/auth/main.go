@@ -9,8 +9,8 @@ import (
 
 // AddAuthRoutes registers /auth/register and /auth/login. These run before
 // token authentication, so their rate limits are per client IP.
-func AddAuthRoutes(r *gin.Engine, d *app.Deps) {
-	authGroup := r.Group("/auth")
+func AddAuthRoutes(g *gin.RouterGroup, d *app.Deps) {
+	authGroup := g.Group("/auth")
 	{
 		authGroup.POST("/register", httpx.RateLimit(10), registerHandler(d))
 		authGroup.POST("/login", httpx.RateLimit(20), loginHandler(d))

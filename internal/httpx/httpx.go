@@ -18,7 +18,7 @@ import (
 
 const userKey = "delta.user"
 
-// MaxBodyBytes is the largest accepted request body (25 MiB, as before).
+// MaxBodyBytes is the largest accepted request body (25 MiB).
 const MaxBodyBytes = 25 << 20
 
 // Fail writes the standard error body: {"message": "<status text>"}.
@@ -83,7 +83,7 @@ func RateLimit(perMinute int) gin.HandlerFunc {
 	}
 }
 
-// CORS allows any origin with credentials, like the original server did.
+// CORS allows any origin with credentials.
 func CORS() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if origin := c.GetHeader("Origin"); origin != "" {
@@ -106,6 +106,26 @@ func CORS() gin.HandlerFunc {
 func BodyLimit(n int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, n)
+		c.Next()
+	}
+}
+
+// API versioning. Every API route lives under "/<APIVersion>". Requests
+// without a version prefix are served as the default version (see
+// routes.Handler), and every response says which version answered.
+const (
+	APIVersion     = "v1"
+	VersionHeader  = "X-Delta-API-Version"
+	versionPathPre = "/" + APIVersion
+)
+
+// SupportedAPIVersions lists the versions this server answers, newest first.
+var SupportedAPIVersions = []string{APIVersion}
+
+// VersionHeaderMW adds the API version header to every response.
+func VersionHeaderMW() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header(VersionHeader, APIVersion)
 		c.Next()
 	}
 }
@@ -137,9 +157,8 @@ func ServerError(c *gin.Context, err error) {
 
 // RouteLabel turns a Gin route pattern into a metrics label value:
 // "/v1/channels/:channelId/messages" becomes "channels.channelId.messages".
-// The /v1 prefix is dropped because every route is also served without it.
 func RouteLabel(full string) string {
-	full = strings.TrimPrefix(full, "/v1")
+	full = strings.TrimPrefix(full, versionPathPre)
 	full = strings.NewReplacer("/", ".", ":", "").Replace(strings.Trim(full, "/"))
 	switch {
 	case full == "":

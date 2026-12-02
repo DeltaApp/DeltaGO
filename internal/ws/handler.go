@@ -51,8 +51,8 @@ func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 			w = u.Unwrap()
 		}
 		conn, err := websocket.Accept(w, c.Request, &websocket.AcceptOptions{
-			// The original accepted any origin; authentication happens in
-			// the IDENTIFY frame, not through cookies, so this is safe.
+			// Any origin may connect: authentication happens in the
+			// IDENTIFY frame, not through cookies, so this is safe.
 			OriginPatterns: []string{"*"},
 		})
 		if err != nil {
@@ -168,9 +168,8 @@ func sendHello(ctx context.Context, s *store.Store, c *Client) {
 	}
 	unread := make(map[string]int, len(counts))
 	for ch, n := range counts {
-		// Parity with the original, whose counter started at 1 and was then
-		// incremented for the first message too: the value is n+1, capped at 150.
-		v := n + 1
+		// the count is capped at maxUnread
+		v := n
 		if v > maxUnread {
 			v = maxUnread
 		}

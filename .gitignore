@@ -1,7 +1,3 @@
-# Output of the build process
-build/*
-!build/README
-
 # Binaries for programs and plugins
 *.exe
 *.exe~

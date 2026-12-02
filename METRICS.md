@@ -93,7 +93,7 @@ Summaries are exported as `_sum` and `_count` (no quantiles), like the client.
   everything else (wrong password, taken name, rate limit hit inside the handler, server error) is `error`.
   Requests rejected by the rate limiter before the handler runs are only in the HTTP metric. Usernames,
   handles and passwords are never recorded.
-- **`delta_server_messages_total`**: `routes/v1/messages.go`, after a message is stored (`created`) or deleted
+- **`delta_server_messages_total`**: `routes/api/messages.go`, after a message is stored (`created`) or deleted
   (`deleted`). Direct messages are not enabled in this server, so there is nothing to count for them.
 - **`delta_server_websocket_connections`** and **`delta_server_websocket_connects_total`**: `internal/ws`.
   A connection counts as `accepted` once its IDENTIFY frame authenticates and as `rejected` when IDENTIFY

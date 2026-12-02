@@ -1,5 +1,5 @@
-// Package v1 contains the versioned REST API.
-package v1
+// Package api contains the REST API handlers.
+package api
 
 import (
 	"strconv"
@@ -9,9 +9,9 @@ import (
 	"deltaapp.net/server/internal/app"
 )
 
-// AddV1Routes mounts every v1 route on g. The group is expected to already
-// carry the Authenticate middleware.
-func AddV1Routes(g *gin.RouterGroup, d *app.Deps) {
+// AddRoutes mounts the REST API on g. The group is expected to already carry
+// the Authenticate middleware.
+func AddRoutes(g *gin.RouterGroup, d *app.Deps) {
 	addUserRoutes(g.Group("/users"), d)
 	addGuildRoutes(g.Group("/guilds"), d)
 	addDMRoutes(g.Group("/direct"), d)
