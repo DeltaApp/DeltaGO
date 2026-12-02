@@ -14,9 +14,10 @@ const messageSelect = `SELECT m.id, m.content, m.embeds, m.system, m.channel_id,
 	-- mentioned users who were deleted are shown under the anonymous name
 	COALESCE((SELECT jsonb_object_agg(e.key, CASE WHEN du.deleted THEN to_jsonb('deleted'::text) ELSE e.value END)
 	          FROM jsonb_each(m.mentions) e LEFT JOIN users du ON du.id = e.key), '{}'::jsonb),
-	m.created_at,
+	m.created_at, m.encrypted, m.expires_at, m.franking_tag,
 	u.id, u.username, u.handle, u.avatar, u.roles, u.disabled, u.deleted, u.bot, u.system
-	FROM messages m JOIN users u ON u.id = m.author_id`
+	FROM messages m
+	JOIN users u ON u.id = m.author_id AND (m.expires_at IS NULL OR m.expires_at > now())`
 
 // Order clauses are constants: they are concatenated into SQL, never user input.
 const (
@@ -28,7 +29,7 @@ func scanMessage(row scanner) (*model.Message, error) {
 	var m model.Message
 	var a model.User
 	err := row.Scan(&m.ID, &m.Content, &m.Embeds, &m.System, &m.ChannelID, &m.GuildID, &m.Ephemeral,
-		&m.Mentions, &m.CreatedAt,
+		&m.Mentions, &m.CreatedAt, &m.Encrypted, &m.ExpiresAt, &m.FrankingTag,
 		&a.ID, &a.Username, &a.Handle, &a.Avatar, &a.Roles, &a.Disabled, &a.Deleted, &a.Bot, &a.System)
 	if err != nil {
 		if noRows(err) {
@@ -227,7 +228,7 @@ func (s *Store) UnreadCounts(ctx context.Context, userID string) (map[string]int
 		FROM messages m
 		JOIN channels c ON c.id = m.channel_id
 		JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
-		WHERE c.guild_id IN (SELECT guild_id FROM guild_members WHERE user_id = $1)
+		WHERE NOT m.encrypted AND c.guild_id IN (SELECT guild_id FROM guild_members WHERE user_id = $1)
 		  AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $1)
 		GROUP BY m.channel_id`), userID)
 	if err != nil {

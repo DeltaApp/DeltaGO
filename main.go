@@ -19,6 +19,7 @@ import (
 	"deltaapp.net/server/internal/app"
 	"deltaapp.net/server/internal/auth"
 	"deltaapp.net/server/internal/config"
+	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/rediscache"
@@ -89,8 +90,11 @@ func run() error {
 		Hub:     hub,
 		Redis:   rdb,
 		Gif:     gifSvc,
+		Franker: e2ee.NewFranker(cfg.JWTSecret),
 		Metrics: reg,
 	}
+
+	go sweepMessages(ctx, st, cfg.DMRetentionDays)
 
 	registerMetrics(reg, st, rdb)
 	var metricsSrv *http.Server
@@ -192,4 +196,24 @@ func registerMetrics(reg *metrics.Registry, st *store.Store, rdb *redis.Client) 
 			reg.SetGauge(metrics.MessagesStored, float64(counts.Messages))
 		}
 	})
+}
+
+// sweepMessages deletes expired (disappearing) messages, and encrypted
+// messages past DM_RETENTION_DAYS, once a minute until ctx ends.
+func sweepMessages(ctx context.Context, st *store.Store, retentionDays int) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n, err := st.DeleteExpiredMessages(ctx, retentionDays)
+			if err != nil {
+				slog.Error("sweeping expired messages", "err", err)
+			} else if n > 0 {
+				slog.Info("expired messages deleted", "count", n)
+			}
+		}
+	}
 }

@@ -12,7 +12,6 @@ import (
 	"deltaapp.net/server/internal/app"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/httpx"
-	"deltaapp.net/server/internal/model"
 )
 
 // Endpoint is the path advertised in GET /info.
@@ -32,25 +31,10 @@ func AddGifRoutes(r *gin.Engine, d *app.Deps) {
 // AddAdminRoutes registers the staff-only GIF settings API on g, which must
 // already run httpx.Authenticate.
 func AddAdminRoutes(g *gin.RouterGroup, d *app.Deps) {
-	a := g.Group("/admin/gif", httpx.RateLimit(30), requireStaff)
+	a := g.Group("/admin/gif", httpx.RateLimit(30), httpx.RequireStaff)
 	a.GET("", func(c *gin.Context) { c.JSON(http.StatusOK, d.Gif.View()) })
 	a.PATCH("", patchSettings(d))
 	a.DELETE("", resetSettings(d))
-}
-
-func requireStaff(c *gin.Context) {
-	u := httpx.CurrentUser(c)
-	if u == nil {
-		httpx.Fail(c, http.StatusUnauthorized)
-		c.Abort()
-		return
-	}
-	if u.Roles&model.RoleStaff == 0 {
-		httpx.Fail(c, http.StatusForbidden)
-		c.Abort()
-		return
-	}
-	c.Next()
 }
 
 func info(d *app.Deps) gin.HandlerFunc {

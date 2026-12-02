@@ -90,7 +90,7 @@ func CORS() gin.HandlerFunc {
 			h := c.Writer.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
-			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Delta-Device")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
 			h.Add("Vary", "Origin")
 			if c.Request.Method == http.MethodOptions {
@@ -108,6 +108,25 @@ func BodyLimit(n int64) gin.HandlerFunc {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, n)
 		c.Next()
 	}
+}
+
+// DeviceHeader names the request header that says which registered device is calling.
+const DeviceHeader = "X-Delta-Device"
+
+// RequireStaff rejects callers who are not signed in (401) or not staff (403).
+func RequireStaff(c *gin.Context) {
+	u := CurrentUser(c)
+	if u == nil {
+		Fail(c, http.StatusUnauthorized)
+		c.Abort()
+		return
+	}
+	if u.Roles&model.RoleStaff == 0 {
+		Fail(c, http.StatusForbidden)
+		c.Abort()
+		return
+	}
+	c.Next()
 }
 
 // ServerError logs err and answers 500 without leaking details to the client.

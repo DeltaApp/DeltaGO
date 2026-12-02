@@ -39,6 +39,9 @@ tags:
   - { name: Users }
   - { name: Guilds }
   - { name: Messages }
+  - { name: Direct messages, description: 'End-to-end encrypted: the server stores ciphertext only.' }
+  - { name: Encryption, description: 'Device keys, prekeys and the encrypted key backup.' }
+  - { name: Reports, description: 'Reporting messages, including encrypted ones.' }
   - { name: GIF, description: 'Provider-backed GIF search, proxied so API keys stay on the server.' }
   - { name: Admin, description: Staff-only settings. }
   - { name: Realtime, description: Native WebSocket (see `x-realtime`). }
@@ -356,34 +359,320 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
+  /direct:
+    get:
+      tags: [Direct messages]
+      operationId: listDirectChannels
+      summary: Your direct-message channels
+      description: 'Limit: 30 per minute.'
+      responses:
+        '200':
+          description: Channels you are in.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channels]
+                properties:
+                  channels: { type: array, items: { $ref: '#/components/schemas/Channel' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Direct messages]
+      operationId: openDirectChannel
+      summary: Open (or get) the direct-message channel with a user
+      description: |
+        Idempotent: there is one channel per pair of users. You must share at least one guild with the user
+        (otherwise `403`). Limit: 20 per minute.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId: { type: string }
+      responses:
+        '200':
+          description: The channel.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Channel' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /direct/{channelId}:
     get:
-      tags: [Messages]
+      tags: [Direct messages]
       operationId: getDirectChannel
-      summary: Direct messages (switched off)
-      description: All `/direct/*` routes always answer `429`, as in the original.
+      summary: A direct-message channel
+      description: 'Only for its two members (`401` otherwise). Limit: 40 per minute.'
       parameters:
         - $ref: '#/components/parameters/channelId'
       responses:
+        '200':
+          description: The channel.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Channel' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
   /direct/{channelId}/messages:
     get:
-      tags: [Messages]
+      tags: [Direct messages]
       operationId: listDirectMessages
-      summary: Direct messages (switched off)
-      description: Always `429`.
+      summary: History of a direct-message channel
+      description: |
+        Newest messages first selected, returned **oldest first**. Use `before` to page back. Send the
+        `X-Delta-Device` header to receive this device's `ciphertext` on each message; a message the device has
+        no envelope for (for example one it sent itself) comes without `ciphertext`. Also served at
+        `/channels/@me/{channelId}/messages`. Limit: 40 per minute.
       parameters:
         - $ref: '#/components/parameters/channelId'
+        - $ref: '#/components/parameters/deviceHeader'
+        - { name: before, in: query, description: Only messages older than this message id., schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
       responses:
+        '200':
+          description: Messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, hasMore]
+                properties:
+                  messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+                  hasMore: { type: boolean, description: True when the page was full, so older messages may exist. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
     post:
-      tags: [Messages]
+      tags: [Direct messages]
       operationId: sendDirectMessage
-      summary: Send a direct message (switched off)
-      description: Always `429`.
+      summary: Send an end-to-end encrypted direct message
+      description: |
+        The body holds one ciphertext envelope for **every device of both people except the sending device**
+        (`X-Delta-Device`, required). If the list does not match the server's current devices nothing is stored
+        and the answer is `409` with `missing` and `extra` device ids: fetch keys with `GET /users/{userId}/keys`
+        (or `GET /devices`), then send again. The server cannot read the message. It records no read receipt and
+        no counter. Also served at `/channels/@me/{channelId}/messages`. Limit: 120 per minute.
       parameters:
         - $ref: '#/components/parameters/channelId'
+        - $ref: '#/components/parameters/deviceHeader'
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NewEncryptedMessage' } } }
       responses:
+        '201':
+          description: Stored. The body is the message without ciphertext, with `frankingTag`.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Device list is out of date (or the recipient has no devices).
+          content: { application/json: { schema: { $ref: '#/components/schemas/DeviceMismatch' } } }
+        '429': { $ref: '#/components/responses/Error' }
+  /direct/{channelId}/messages/{messageId}:
+    delete:
+      tags: [Direct messages]
+      operationId: deleteDirectMessage
+      summary: Delete one of your direct messages
+      description: 'Author only. Sends `MESSAGE_DELETE` to both people. Also served at `/channels/@me/{channelId}/messages/{messageId}`. Limit: 30 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/channelId'
+        - $ref: '#/components/parameters/messageId'
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /devices:
+    post:
+      tags: [Encryption]
+      operationId: registerDevice
+      summary: Register this device and upload its public keys
+      description: 'Up to 10 devices per user (`409` beyond that). Only public keys are sent. Limit: 10 per minute.'
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NewDevice' } } }
+      responses:
+        '201':
+          description: The device.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Device' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    get:
+      tags: [Encryption]
+      operationId: listDevices
+      summary: Your devices
+      description: 'Includes how many one-time prekeys each device has left, so it knows when to upload more. Limit: 30 per minute.'
+      responses:
+        '200':
+          description: Devices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices: { type: array, items: { $ref: '#/components/schemas/Device' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /devices/{deviceId}:
+    delete:
+      tags: [Encryption]
+      operationId: removeDevice
+      summary: Remove one of your devices
+      description: 'Its keys and pending envelopes are deleted. Limit: 10 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/deviceId'
+      responses:
+        '204': { description: Removed. }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /devices/{deviceId}/keys:
+    put:
+      tags: [Encryption]
+      operationId: refreshDeviceKeys
+      summary: Rotate the signed prekey and add one-time prekeys
+      description: 'All fields are optional. At most 200 one-time prekeys are kept per device. Limit: 30 per minute.'
+      parameters:
+        - $ref: '#/components/parameters/deviceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                signedPreKey: { $ref: '#/components/schemas/SignedKey' }
+                kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
+                oneTimePreKeys: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OneTimeKey' } }
+      responses:
+        '200':
+          description: Remaining one-time prekeys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [oneTimePreKeyCount]
+                properties:
+                  oneTimePreKeyCount: { type: integer }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /users/{userId}/keys:
+    get:
+      tags: [Encryption]
+      operationId: getUserKeys
+      summary: Prekey bundles of a user (one per device)
+      description: |
+        Each call hands out and **consumes** one one-time prekey per device, so start a session once and keep it.
+        You must share a guild with the user (or be that user), otherwise `403`. Limit: 60 per minute.
+      parameters:
+        - $ref: '#/components/parameters/userId'
+      responses:
+        '200':
+          description: Bundles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId, devices]
+                properties:
+                  userId: { type: string }
+                  devices: { type: array, items: { $ref: '#/components/schemas/PreKeyBundle' } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /keys/backup:
+    put:
+      tags: [Encryption]
+      operationId: putKeyBackup
+      summary: Store the encrypted key backup
+      description: |
+        An opaque blob the client encrypted with a key the server never sees (up to 256 KiB). Replaces any earlier
+        backup. Limit: 10 per minute.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, blob]
+              properties:
+                version: { type: integer, minimum: 1, description: Client-defined format version. }
+                blob: { type: string, format: byte }
+      responses:
+        '204': { description: Stored. }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    get:
+      tags: [Encryption]
+      operationId: getKeyBackup
+      summary: Download the encrypted key backup
+      responses:
+        '200':
+          description: The backup.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, blob, updatedAt]
+                properties:
+                  version: { type: integer }
+                  blob: { type: string, format: byte }
+                  updatedAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Encryption]
+      operationId: deleteKeyBackup
+      summary: Delete the encrypted key backup
+      responses:
+        '204': { description: Deleted (also when there was none). }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /reports:
+    post:
+      tags: [Reports]
+      operationId: reportMessage
+      summary: Report a message
+      description: |
+        Works for guild messages and direct messages. For an encrypted message the reporter reveals the
+        plaintext and the franking key; the server checks them against the sender's commitment and refuses
+        (`422`) a report that does not match, so nobody can invent what someone said. The report keeps its own
+        copy of the evidence. One report per user and message (`409`). You cannot report your own message.
+        Limit: 10 per minute.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/NewReport' } } }
+      responses:
+        '201':
+          description: Report created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
   /gif:
     get:
@@ -490,6 +779,74 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/GifSettings' } } }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /admin/reports:
+    get:
+      tags: [Admin]
+      operationId: listReports
+      summary: Message reports (staff)
+      description: 'Newest first. Limit: 60 per minute.'
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, actioned, dismissed] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: Reports.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reports, total, currentPage, pages]
+                properties:
+                  reports: { type: array, items: { $ref: '#/components/schemas/Report' } }
+                  total: { type: integer }
+                  currentPage: { type: integer }
+                  pages: { type: integer }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /admin/reports/{reportId}:
+    parameters:
+      - name: reportId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Admin]
+      operationId: getReport
+      summary: One report (staff)
+      responses:
+        '200':
+          description: The report.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Admin]
+      operationId: resolveReport
+      summary: Set a report's status and note (staff)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [open, actioned, dismissed] }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: The updated report.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /ws:
     get:
       tags: [Realtime]
@@ -529,6 +886,16 @@ components:
       name: messageId
       in: path
       required: true
+      schema: { type: string }
+    deviceId:
+      name: deviceId
+      in: path
+      required: true
+      schema: { type: string }
+    deviceHeader:
+      name: X-Delta-Device
+      in: header
+      description: Id of the calling device (from `POST /devices`). Required to send; optional to read.
       schema: { type: string }
   responses:
     Error:
@@ -675,6 +1042,125 @@ components:
           type: object
           description: Mentioned user id mapped to the name to display.
           additionalProperties: { type: string }
+        encrypted: { type: boolean, description: 'Only present (true) on end-to-end encrypted messages, whose `content` is always empty.' }
+        expiresAt: { type: string, format: date-time, description: Present on disappearing messages. }
+        frankingTag: { type: string, format: byte, description: 'Server tag used to verify reports. Encrypted messages only.' }
+        ciphertext:
+          $ref: '#/components/schemas/Ciphertext'
+          description: 'Your device''s envelope. Present on realtime events and when `X-Delta-Device` was sent.'
+    Ciphertext:
+      type: object
+      required: [deviceId, type, body]
+      properties:
+        deviceId: { type: string }
+        type: { type: integer, description: 'Client-defined envelope type (for example 1 for a whisper message, 3 for a prekey message).' }
+        body: { type: string, format: byte }
+    NewEncryptedMessage:
+      type: object
+      required: [envelopes, commitment]
+      properties:
+        envelopes:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [deviceId, type, body]
+            properties:
+              deviceId: { type: string }
+              type: { type: integer, minimum: 0, maximum: 255 }
+              body: { type: string, format: byte, description: 'Up to 64 KiB. Pad plaintext before encrypting.' }
+        commitment:
+          type: string
+          format: byte
+          description: '32 bytes: HMAC-SHA256(frankingKey, plaintext). The franking key is a random 32-byte value kept inside the encrypted payload.'
+        expiresIn: { type: integer, minimum: 5, maximum: 31536000, description: 'Seconds until the message disappears. 0 or absent: never.' }
+    DeviceMismatch:
+      type: object
+      required: [message, missing, extra]
+      properties:
+        message: { type: string }
+        missing: { type: array, items: { type: string }, description: Devices that need an envelope but did not get one. }
+        extra: { type: array, items: { type: string }, description: Envelopes for devices that are not recipients. }
+    SignedKey:
+      type: object
+      required: [id, publicKey, signature]
+      properties:
+        id: { type: integer, minimum: 0 }
+        publicKey: { type: string, format: byte }
+        signature: { type: string, format: byte }
+    OneTimeKey:
+      type: object
+      required: [id, publicKey]
+      properties:
+        id: { type: integer, minimum: 0 }
+        publicKey: { type: string, format: byte }
+    NewDevice:
+      type: object
+      required: [registrationId, identityKey, signedPreKey]
+      properties:
+        name: { type: string, maxLength: 64 }
+        registrationId: { type: integer, minimum: 0 }
+        identityKey: { type: string, format: byte }
+        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
+        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
+        oneTimePreKeys: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/OneTimeKey' } }
+    Device:
+      type: object
+      required: [id, name, registrationId, identityKey, signedPreKey, createdAt, lastSeenAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        registrationId: { type: integer }
+        identityKey: { type: string, format: byte }
+        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
+        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
+        createdAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time }
+        oneTimePreKeyCount: { type: integer }
+    PreKeyBundle:
+      type: object
+      required: [deviceId, registrationId, identityKey, signedPreKey]
+      properties:
+        deviceId: { type: string }
+        registrationId: { type: integer }
+        identityKey: { type: string, format: byte }
+        signedPreKey: { $ref: '#/components/schemas/SignedKey' }
+        kyberPreKey: { $ref: '#/components/schemas/SignedKey' }
+        oneTimePreKey:
+          $ref: '#/components/schemas/OneTimeKey'
+          description: Omitted when the device has none left.
+    NewReport:
+      type: object
+      required: [channelId, messageId, category]
+      properties:
+        channelId: { type: string }
+        messageId: { type: string }
+        category: { type: string, enum: [spam, harassment, hate, sexual, violence, illegal, other] }
+        reason: { type: string, maxLength: 500 }
+        context: { type: string, maxLength: 2000, description: Free text the reporter adds, for example nearby messages. }
+        plaintext: { type: string, format: byte, description: 'Encrypted messages only: the decrypted message, as the sender wrote it (up to 64 KiB).' }
+        frankingKey: { type: string, format: byte, description: 'Encrypted messages only: the 32-byte franking key from the decrypted payload.' }
+    Report:
+      type: object
+      required: [id, messageId, channelId, guildId, reporter, accused, category, reason, context, encrypted, verified, evidence, status, note, createdAt]
+      properties:
+        id: { type: string }
+        messageId: { type: string }
+        channelId: { type: string }
+        guildId: { type: [string, 'null'] }
+        reporter: { $ref: '#/components/schemas/PublicUser' }
+        accused: { $ref: '#/components/schemas/PublicUser' }
+        category: { type: string }
+        reason: { type: string }
+        context: { type: string }
+        encrypted: { type: boolean }
+        verified: { type: boolean, description: True when the evidence matched the server's records (franking check or the server's own copy). }
+        evidence: { type: string, description: Text of the reported message. }
+        status: { type: string, enum: [open, actioned, dismissed] }
+        note: { type: string }
+        resolvedBy: { type: string }
+        resolvedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
     NewMessage:
       type: object
       description: At least one of `content` or `embeds`.
@@ -767,8 +1253,9 @@ x-realtime:
   transport: 'Native WebSocket (not socket.io). Path `/ws`, JSON text frames `{ "op": <int>, "d": <any> }`.'
   handshake: |
     1. Client opens `wss://<host>/ws`.
-    2. Within 10 seconds the client sends `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>" } }` (IDENTIFY).
-    3. On failure the server closes with code `4001`.
+    2. Within 10 seconds the client sends `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>", "deviceId": "<optional>" } }` (IDENTIFY).
+       `deviceId` is needed to receive end-to-end encrypted direct messages.
+    3. On failure the server closes with code `4001`, or `4004` when `deviceId` is not one of the user's devices.
     4. On success the server sends HELLO.
   keepalive: The server sends a WebSocket ping every 5 seconds and drops the client if no pong arrives within 4 seconds. Browsers answer automatically.
   backpressure: Each client has a 64-frame send buffer; a client that falls behind is disconnected.
@@ -776,10 +1263,10 @@ x-realtime:
     0: { name: HELLO, direction: server to client, d: '{ unreadMessages: { <channel id>: <count, capped at 150> } }' }
     1: { name: JOIN, direction: client to server, d: '{ channels: [channel id, ...] }  Only channel ids (prefix c) are accepted.' }
     2: { name: LEAVE, direction: client to server, d: '{ channels: [channel id, ...] }' }
-    3: { name: MESSAGE_CREATE, direction: server to client, d: Message }
-    5: { name: MESSAGE_DELETE, direction: server to client, d: '{ id: message id }' }
+    3: { name: MESSAGE_CREATE, direction: server to client, d: Message, notes: 'Direct messages arrive only on the recipient devices connected with their deviceId, each with its own `ciphertext`.' }
+    5: { name: MESSAGE_DELETE, direction: server to client, d: '{ id: message id, channelId? }', notes: 'channelId is included for direct messages.' }
     6: { name: MENTION, direction: server to client, d: Message, notes: Sent only to a mentioned user. }
-    7: { name: IDENTIFY, direction: client to server, d: '{ type: Bearer, token }' }
+    7: { name: IDENTIFY, direction: client to server, d: '{ type: Bearer, token, deviceId? }' }
   notes: 'Opcode 4 (MESSAGE_UPDATE in the client contract) is not sent: this server has no edit route.'
 x-client-compat:
   summary: 'Differences from the client''s contract (`docs/openapi.yaml`, branch redesign-custody-log). Checked against a running server.'
@@ -809,6 +1296,6 @@ x-client-compat:
       client: 'Falls back to `/tenor` when `/info` is missing.'
       server: 'Advertises `/gif`; `/tenor` still works.'
     - topic: 'Routes only the server has'
-      server: '`/admin/gif`, `/gif`, `/ip`, `PATCH /users/@me`, `POST /guilds`, `DELETE /guilds/{guildId}`, `DELETE /guilds/{guildId}/members`, `/direct/*`. The last four always answer 429.'
+      server: '`/admin/gif`, `/admin/reports`, `/gif`, `/ip`, `PATCH /users/@me`, `/devices`, `/keys/backup`, `/reports`, `/direct`, `/users/{userId}/keys`. `POST /guilds`, `DELETE /guilds/{guildId}` and `DELETE /guilds/{guildId}/members` always answer 429.'
     - topic: 'Realtime'
       server: 'Matches the client contract: native WebSocket, IDENTIFY within 10 s or close 4001, JOIN reply `{ joined }`, MENTION sent just before MESSAGE_CREATE. MESSAGE_UPDATE is never sent.'

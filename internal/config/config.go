@@ -26,6 +26,9 @@ type Config struct {
 	RedisURL           string // redis:// URL; the db number is taken from the path
 	JWTSecret          string // HMAC secret for auth tokens, >= 32 bytes
 	DefaultGuildID     string // optional: guild every new user joins automatically
+	// DMRetentionDays deletes encrypted direct messages older than this many
+	// days (0 keeps them until their sender-chosen expiry or forever).
+	DMRetentionDays int
 }
 
 // MinSecretLen is the minimum accepted JWT secret length in bytes.
@@ -54,6 +57,15 @@ func Load(getenv func(string) string) (*Config, error) {
 		RedisURL:       required("REDIS_URL"),
 		JWTSecret:      required("JWT_SECRET"),
 		DefaultGuildID: get("DEFAULT_GUILD_ID"),
+	}
+
+	if v := get("DM_RETENTION_DAYS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 3650 {
+			errs = append(errs, fmt.Errorf("DM_RETENTION_DAYS must be a whole number from 0 to 3650, got %q", v))
+		} else {
+			cfg.DMRetentionDays = n
+		}
 	}
 
 	if cfg.ServerName == "" {

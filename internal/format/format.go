@@ -3,6 +3,7 @@
 package format
 
 import (
+	"encoding/base64"
 	"time"
 
 	"deltaapp.net/server/internal/model"
@@ -40,6 +41,19 @@ type Message struct {
 	Ephemeral bool              `json:"ephemeral"`
 	CreatedAt time.Time         `json:"createdAt"`
 	Mentions  map[string]string `json:"mentions"`
+
+	// Only on end-to-end encrypted messages (direct messages).
+	Encrypted   bool        `json:"encrypted,omitempty"`
+	ExpiresAt   *time.Time  `json:"expiresAt,omitempty"`
+	FrankingTag string      `json:"frankingTag,omitempty"`
+	Ciphertext  *Ciphertext `json:"ciphertext,omitempty"`
+}
+
+// Ciphertext is the payload for the requesting device. Body is base64.
+type Ciphertext struct {
+	DeviceID string `json:"deviceId"`
+	Type     int    `json:"type"`
+	Body     string `json:"body"`
 }
 
 // Channel is the public view of a channel.
@@ -117,11 +131,23 @@ func MessageOf(m *model.Message) Message {
 	if mentions == nil {
 		mentions = map[string]string{}
 	}
-	return Message{
+	out := Message{
 		ID: m.ID, Content: m.Content, Embeds: embeds, System: m.System,
 		Author: PublicUser(author), ChannelID: m.ChannelID, GuildID: m.GuildID,
 		Ephemeral: m.Ephemeral, CreatedAt: m.CreatedAt, Mentions: mentions,
 	}
+	if m.Encrypted {
+		out.Encrypted = true
+		out.ExpiresAt = m.ExpiresAt
+		out.FrankingTag = base64.StdEncoding.EncodeToString(m.FrankingTag)
+		if m.Ciphertext != nil {
+			out.Ciphertext = &Ciphertext{
+				DeviceID: m.Ciphertext.DeviceID, Type: m.Ciphertext.Type,
+				Body: base64.StdEncoding.EncodeToString(m.Ciphertext.Body),
+			}
+		}
+	}
+	return out
 }
 
 // Messages formats a slice of messages (never returns nil).

@@ -120,4 +120,18 @@ type Message struct {
 	Ephemeral bool
 	Mentions  map[string]string // user id -> username
 	CreatedAt time.Time
+
+	// End-to-end encrypted direct messages. Content is empty for them; the
+	// payload for the requesting device is in Ciphertext.
+	Encrypted   bool
+	ExpiresAt   *time.Time
+	FrankingTag []byte
+	Ciphertext  *Ciphertext
+}
+
+// Ciphertext is the encrypted payload of a message for one device.
+type Ciphertext struct {
+	DeviceID string
+	Type     int
+	Body     []byte
 }

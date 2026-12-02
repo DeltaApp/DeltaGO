@@ -6,6 +6,7 @@ import (
 
 	"deltaapp.net/server/internal/auth"
 	"deltaapp.net/server/internal/config"
+	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/metrics"
 	"deltaapp.net/server/internal/store"
@@ -21,5 +22,6 @@ type Deps struct {
 	Hub     *ws.Hub
 	Redis   *redis.Client
 	Gif     *gif.Service
+	Franker *e2ee.Franker     // message franking for abuse reports
 	Metrics *metrics.Registry // nil-safe: recording is a no-op when nil
 }

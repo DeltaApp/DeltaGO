@@ -46,6 +46,7 @@ missing or malformed. See `.env.example`.
 | `REDIS_URL` | yes | `redis://…/<db>` |
 | `JWT_SECRET` | yes | ≥ 32 bytes; changing it logs everyone out |
 | `DEFAULT_GUILD_ID` | no | guild every new user joins |
+| `DM_RETENTION_DAYS` | no | delete encrypted DMs older than N days (0–3650, default 0 = off) |
 | `GIF_*`, `TENOR_API_KEY` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
 | `DELTA_METRICS_ADDR`, `DELTA_METRICS_ALLOW_REMOTE`, `DELTA_METRICS_TOKEN` | no | Prometheus exporter, see [METRICS.md](METRICS.md) |
 
@@ -118,8 +119,46 @@ Served under `/v1` and at the root. Authenticate with `Authorization: Bearer <to
 `/tenor` is kept as an alias of `/gif` for clients that predate `/info`.
 
 Switched off, as in the original (rate limit 0 → always `429`): `DELETE
-/guilds/:guildId/members`, `POST /guilds`, `DELETE /guilds/:guildId`, and all
-`/direct/*` routes.
+/guilds/:guildId/members`, `POST /guilds`, `DELETE /guilds/:guildId`.
+
+### End-to-end encrypted direct messages
+
+Direct messages are end-to-end encrypted (Signal-style: X3DH + Double Ratchet,
+done entirely by the client). The server only stores public keys and one
+ciphertext **envelope per receiving device**; it cannot read a DM, records no
+read receipts and keeps no message counter for DMs. Public guild channels stay
+plaintext. Group/private-channel encryption (MLS) is not part of this phase.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST / GET | `/devices` | register this device with its public keys / list your devices |
+| PUT | `/devices/:deviceId/keys` | rotate signed prekey, add one-time prekeys |
+| DELETE | `/devices/:deviceId` | remove a device |
+| GET | `/users/:userId/keys` | prekey bundles, one per device (consumes one-time prekeys; shared guild required) |
+| PUT / GET / DELETE | `/keys/backup` | opaque, client-encrypted key backup |
+| GET / POST | `/direct` | list DM channels / open one with `{userId}` (shared guild required) |
+| GET | `/direct/:channelId` | the channel |
+| GET / POST | `/direct/:channelId/messages` | history (`?before=&limit=`) / send `{envelopes[], commitment, expiresIn?}` |
+| DELETE | `/direct/:channelId/messages/:messageId` | author only |
+| POST | `/reports` | report a guild or DM message |
+| GET / GET / PATCH | `/admin/reports[/:reportId]` | staff queue |
+
+`/channels/@me/:channelId/messages…` is an alias of the `/direct` message
+routes. Requests that read or send DMs carry `X-Delta-Device: <device id>`;
+the WebSocket `IDENTIFY` may carry `deviceId` (unknown → close code `4004`) to
+receive per-device ciphertext in `MESSAGE_CREATE`.
+
+Sending needs an envelope for **every device of both people except the sending
+one**; if the list is stale the server answers `409 {missing[], extra[]}` and
+stores nothing. Messages can disappear (`expiresIn`, seconds) and the server can
+delete all encrypted messages after `DM_RETENTION_DAYS`.
+
+**Moderation:** staff cannot read encrypted DMs. A participant can report one
+with `POST /reports` by revealing the plaintext and its *franking key*; the
+server checks them against the sender's commitment (`HMAC-SHA256(key,
+plaintext)`, bound by a server tag to message, channel and author), so a
+report cannot invent what someone said. Reports keep their own copy of the
+evidence.
 
 ## WebSocket protocol
 

@@ -59,6 +59,9 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"short token":     {"DELTA_METRICS_TOKEN": "short"},
 		"bad remote flag": {"DELTA_METRICS_ALLOW_REMOTE": "sure"},
 		"long name":       {"SERVER_NAME": strings.Repeat("n", 41)},
+		"neg retention":   {"DM_RETENTION_DAYS": "-1"},
+		"big retention":   {"DM_RETENTION_DAYS": "99999"},
+		"text retention":  {"DM_RETENTION_DAYS": "week"},
 	}
 	for name, override := range cases {
 		e := validEnv()
@@ -132,5 +135,14 @@ func TestLoadGIFAndMetricsDefaults(t *testing.T) {
 	cfg, err = Load(env(e))
 	if err != nil || cfg.MetricsAddr != "127.0.0.1:9464" || !cfg.MetricsAllowRemote || cfg.MetricsToken == "" || cfg.ServerName != "My Server" {
 		t.Fatalf("metrics/server name not loaded: %v %+v", err, cfg)
+	}
+}
+
+func TestLoadDMRetention(t *testing.T) {
+	e := validEnv()
+	e["DM_RETENTION_DAYS"] = "30"
+	cfg, err := Load(env(e))
+	if err != nil || cfg.DMRetentionDays != 30 {
+		t.Fatalf("got %v, %v", cfg, err)
 	}
 }

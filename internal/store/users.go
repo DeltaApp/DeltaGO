@@ -112,6 +112,20 @@ func (s *Store) SetUserToken(ctx context.Context, id, token string) error {
 // SoftDeleteUser marks the account deleted and disabled but keeps the row so
 // existing messages still resolve their author.
 func (s *Store) SoftDeleteUser(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE users SET deleted = true, disabled = true WHERE id = $1`, id)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `UPDATE users SET deleted = true, disabled = true WHERE id = $1`, id); err != nil {
+		return err
+	}
+	// a deleted account keeps no encryption keys and no backup
+	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE user_id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM key_backups WHERE user_id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

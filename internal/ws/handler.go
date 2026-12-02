@@ -27,6 +27,8 @@ const (
 
 	// Application-defined close code for failed authentication.
 	closeUnauthorized websocket.StatusCode = 4001
+	// Application-defined close code: the deviceId in IDENTIFY is not one of the user's devices.
+	closeUnknownDevice websocket.StatusCode = 4004
 )
 
 type inbound struct {
@@ -62,7 +64,7 @@ func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 		ctx, cancel := context.WithCancel(c.Request.Context())
 		defer cancel()
 
-		user := identify(ctx, conn, a)
+		user, deviceID := identify(ctx, conn, a, s)
 		if user == nil {
 			hub.Metrics.Inc(metrics.WSConnects, "outcome", "rejected")
 			return
@@ -91,6 +93,11 @@ func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 
 		// Own room: mentions and DMs addressed to this user.
 		hub.Join(client, user.ID)
+		// Own device room: end-to-end encrypted messages are delivered per device.
+		if deviceID != "" {
+			hub.Join(client, deviceID)
+			s.TouchDevice(ctx, deviceID)
+		}
 		sendHello(ctx, s, client)
 
 		go writeLoop(ctx, conn, client)
@@ -107,37 +114,46 @@ func Handler(a *auth.Service, s *store.Store, hub *Hub) gin.HandlerFunc {
 }
 
 // identify waits for the IDENTIFY frame and authenticates it.
-func identify(ctx context.Context, conn *websocket.Conn, a *auth.Service) *model.User {
+func identify(ctx context.Context, conn *websocket.Conn, a *auth.Service, s *store.Store) (*model.User, string) {
 	ictx, cancel := context.WithTimeout(ctx, identifyTimeout)
 	defer cancel()
 
 	_, data, err := conn.Read(ictx)
 	if err != nil {
 		conn.Close(closeUnauthorized, "identify timeout") //nolint:errcheck
-		return nil
+		return nil, ""
 	}
 	var in inbound
 	var d struct {
 		Type  string `json:"type"`
 		Token string `json:"token"`
+		// DeviceID is optional: set it to receive end-to-end encrypted messages.
+		DeviceID string `json:"deviceId"`
 	}
 	if json.Unmarshal(data, &in) != nil || in.Op != OpIdentify || json.Unmarshal(in.D, &d) != nil {
 		conn.Close(closeUnauthorized, "expected IDENTIFY") //nolint:errcheck
-		return nil
+		return nil, ""
 	}
 	if d.Type == "" {
 		d.Type = "Bearer"
 	}
 	if d.Type != "Bearer" || d.Token == "" {
 		conn.Close(closeUnauthorized, "unauthorized") //nolint:errcheck
-		return nil
+		return nil, ""
 	}
 	user := a.UserFromToken(ctx, d.Token)
 	if user == nil || user.Disabled || user.Deleted {
 		conn.Close(closeUnauthorized, "unauthorized") //nolint:errcheck
-		return nil
+		return nil, ""
 	}
-	return user
+	if d.DeviceID != "" {
+		owner, err := s.DeviceOwner(ctx, d.DeviceID)
+		if err != nil || owner != user.ID {
+			conn.Close(closeUnknownDevice, "unknown device") //nolint:errcheck
+			return nil, ""
+		}
+	}
+	return user, d.DeviceID
 }
 
 // sendHello reports unread counts per channel.
