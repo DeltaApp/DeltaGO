@@ -18,6 +18,7 @@ func AddRoutes(g *gin.RouterGroup, d *app.Deps) {
 	addMessageRoutes(g.Group("/channels"), d)
 	addKeyRoutes(g, d)
 	addReportRoutes(g, d)
+	addClusterRoutes(g, d)
 }
 
 // ceilDiv is integer division rounding up.

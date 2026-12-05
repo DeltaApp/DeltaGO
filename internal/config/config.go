@@ -3,6 +3,8 @@
 package config
 
 import (
+	"deltaapp.net/server/internal/cluster"
+	"deltaapp.net/server/internal/snowflake"
 	"errors"
 	"fmt"
 	"strconv"
@@ -29,6 +31,11 @@ type Config struct {
 	// DMRetentionDays deletes encrypted direct messages older than this many
 	// days (0 keeps them until their sender-chosen expiry or forever).
 	DMRetentionDays int
+
+	// Clustering (all optional; see package cluster).
+	NodeName      string // display name of this instance, default: host name
+	AdvertiseAddr string // address other instances can reach this one at, default: detected
+	WorkerID      int    // pin this instance to a worker slot 0-31, -1 = pick a free one
 }
 
 // MinSecretLen is the minimum accepted JWT secret length in bytes.
@@ -65,6 +72,18 @@ func Load(getenv func(string) string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("DM_RETENTION_DAYS must be a whole number from 0 to 3650, got %q", v))
 		} else {
 			cfg.DMRetentionDays = n
+		}
+	}
+
+	cfg.NodeName = get("CLUSTER_NODE_NAME")
+	cfg.AdvertiseAddr = cluster.NormalizeAddr(get("CLUSTER_ADVERTISE_ADDR"))
+	cfg.WorkerID = -1
+	if v := get("CLUSTER_WORKER_ID"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > snowflake.MaxWorker {
+			errs = append(errs, fmt.Errorf("CLUSTER_WORKER_ID must be a whole number from 0 to %d, got %q", snowflake.MaxWorker, v))
+		} else {
+			cfg.WorkerID = n
 		}
 	}
 

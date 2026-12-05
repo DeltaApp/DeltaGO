@@ -2,10 +2,39 @@
 package ratelimit
 
 import (
+	"context"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// Shared counts hits for a whole cluster (for example in Redis). When an
+// error is returned the caller uses its own in-memory Limiter instead.
+type Shared interface {
+	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error)
+}
+
+type sharedBox struct{ s Shared }
+
+var shared atomic.Pointer[sharedBox]
+
+// SetShared installs the cluster-wide counter (nil removes it).
+func SetShared(s Shared) {
+	if s == nil {
+		shared.Store(nil)
+		return
+	}
+	shared.Store(&sharedBox{s})
+}
+
+// SharedBackend returns the cluster-wide counter, or nil when none is set.
+func SharedBackend() Shared {
+	if b := shared.Load(); b != nil {
+		return b.s
+	}
+	return nil
+}
 
 type bucket struct {
 	count int

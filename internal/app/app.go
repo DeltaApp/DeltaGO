@@ -5,6 +5,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/cluster"
 	"deltaapp.net/server/internal/config"
 	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
@@ -22,6 +23,7 @@ type Deps struct {
 	Hub     *ws.Hub
 	Redis   *redis.Client
 	Gif     *gif.Service
+	Cluster *cluster.Cluster  // this instance's cluster membership
 	Franker *e2ee.Franker     // message franking for abuse reports
 	Metrics *metrics.Registry // nil-safe: recording is a no-op when nil
 }

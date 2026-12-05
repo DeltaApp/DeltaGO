@@ -1217,6 +1217,29 @@ paths:
           $ref: '#/components/responses/GifError'
         '503':
           $ref: '#/components/responses/GifError'
+  /admin/cluster:
+    get:
+      tags:
+      - Admin
+      operationId: getCluster
+      summary: Instances currently serving this deployment (staff only)
+      description: |
+        Also mounted at `/v1/admin/cluster`. Every server process claims one of 32 worker slots (stored in the
+        snowflake id) through a lease in PostgreSQL, renewed every 10 seconds and expiring after 30. `self` is the
+        instance that answered. Limit: 30 per minute.
+      responses:
+        '200':
+          description: Cluster membership.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
   /admin/gif:
     get:
       tags:
@@ -1484,6 +1507,43 @@ components:
               summary: Provider failed
               value: GIF provider request failed
   schemas:
+    ClusterNode:
+      type: object
+      properties:
+        worker:
+          type: integer
+          minimum: 0
+          maximum: 31
+          description: Worker bits embedded in ids this instance generates.
+        instanceId:
+          type: string
+        name:
+          type: string
+        addr:
+          type: string
+          description: Auto-detected or configured host:port, informational only.
+        version:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        heartbeatAt:
+          type: string
+          format: date-time
+        alive:
+          type: boolean
+          description: Heartbeat is newer than the 30 second lease.
+        self:
+          type: boolean
+    Cluster:
+      type: object
+      properties:
+        self:
+          $ref: '#/components/schemas/ClusterNode'
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterNode'
     Error:
       type: object
       properties:

@@ -50,6 +50,31 @@ missing or malformed. See `.env.example`.
 
 The full contract, with request and response schemas, is in [openapi.yaml](openapi.yaml). A test fails if a route and the spec disagree.
 
+## Clustering
+
+Several instances can serve one deployment, as long as they share the same PostgreSQL and Redis. They may run on
+one host (same IP, different ports), on different hosts of one network, or as containers with private addresses:
+coordination goes only through PostgreSQL and Redis, never instance to instance.
+
+- **Worker slot.** Each process claims a free slot 0-31 (a 30 s lease in table `cluster_nodes`, renewed every 10 s,
+  released on clean shutdown) and writes it into every snowflake id (`time<<22 | worker<<17 | sequence<<12 | random`),
+  so instances never produce the same id. A cluster therefore has at most 32 instances. `CLUSTER_WORKER_ID` pins a slot.
+- **Auto detection.** The instance id is random per process (not IP based). The advertised address is detected from the
+  default route (private IPv4 preferred); override with `CLUSTER_ADVERTISE_ADDR`. `GET /v1/admin/cluster` (staff) lists the instances.
+- **Realtime and limits.** Websocket events are relayed through Redis pub/sub, rate limits are counted in Redis, and the
+  background sweeper runs on one instance at a time (PostgreSQL advisory lock). If Redis is down, each instance falls back to
+  its own clients and its own limits.
+
+Known limits:
+
+- **Frozen process.** If a process is paused for longer than the 30 s lease (a stopped VM, a debugger, heavy swapping),
+  another instance may take its slot. The paused instance notices at its next heartbeat and moves to a new slot, but
+  ids it made in between can briefly carry the lost slot. Ids stay unique in practice because of the sequence and random
+  bits, but the guarantee between two instances is only strict while each one holds its lease.
+- **Rolling deploys.** Shared rate limits are keyed by a per-route number that depends on route registration order.
+  While instances of two builds that register routes in a different order run together, a route's budget can
+  briefly be split or mixed with another route's. It settles once every instance runs the same build.
+
 ## GIF provider
 
 The GIF route is a cached proxy for any provider that answers like Tenor v2

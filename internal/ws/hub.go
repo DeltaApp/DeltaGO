@@ -98,6 +98,9 @@ func (c *Client) Send(ev Event) {
 type Hub struct {
 	// Metrics is optional and may be set before the hub is used.
 	Metrics *metrics.Registry
+	// Relay, when set, passes every event to the other instances of the
+	// cluster, which deliver it to their own clients with DeliverRemote.
+	Relay Relay
 
 	mu      sync.RWMutex
 	rooms   map[string]map[*Client]struct{}
@@ -163,6 +166,11 @@ func (h *Hub) Leave(c *Client, rooms ...string) {
 	}
 }
 
+// Relay forwards an encoded event to the other instances of a cluster.
+type Relay interface {
+	Publish(rooms []string, frame []byte)
+}
+
 // Emit sends an event to everyone in one room.
 func (h *Hub) Emit(room string, ev Event) { h.EmitMany([]string{room}, ev) }
 
@@ -174,6 +182,24 @@ func (h *Hub) EmitMany(rooms []string, ev Event) {
 		slog.Error("ws: encoding event", "err", err)
 		return
 	}
+	h.deliver(rooms, b, eventName(ev.Op))
+	if h.Relay != nil {
+		h.Relay.Publish(rooms, b)
+	}
+}
+
+// DeliverRemote delivers an event that another instance relayed to the clients
+// of this instance. It is not relayed again.
+func (h *Hub) DeliverRemote(rooms []string, frame []byte) {
+	var head struct {
+		Op int `json:"op"`
+	}
+	_ = json.Unmarshal(frame, &head)
+	h.deliver(rooms, frame, eventName(head.Op))
+}
+
+// deliver queues an encoded frame for every local client in at least one of the rooms.
+func (h *Hub) deliver(rooms []string, b []byte, name string) {
 	h.mu.RLock()
 	targets := make(map[*Client]struct{})
 	for _, room := range rooms {
@@ -183,7 +209,6 @@ func (h *Hub) EmitMany(rooms []string, ev Event) {
 	}
 	h.mu.RUnlock()
 
-	name := eventName(ev.Op)
 	for c := range targets {
 		c.enqueue(b)
 		h.Metrics.Inc(metrics.WSEvents, "event", name)

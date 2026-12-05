@@ -18,10 +18,12 @@ import (
 
 	"deltaapp.net/server/internal/app"
 	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/cluster"
 	"deltaapp.net/server/internal/config"
 	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/metrics"
+	"deltaapp.net/server/internal/ratelimit"
 	"deltaapp.net/server/internal/rediscache"
 	"deltaapp.net/server/internal/store"
 	"deltaapp.net/server/internal/ws"
@@ -70,6 +72,18 @@ func run() error {
 	}
 	slog.Info("connected to redis")
 
+	// Cluster: claim a worker slot for snowflake ids and share realtime events
+	// and rate limits with the other instances.
+	cl, err := cluster.Join(ctx, st, cluster.Options{
+		Port: cfg.Port, Name: cfg.NodeName, Addr: cfg.AdvertiseAddr, Worker: cfg.WorkerID, Version: version,
+	})
+	if err != nil {
+		return err
+	}
+	defer cl.Close(ctx)
+	ns := cluster.Namespace(cfg.DatabaseURL)
+	ratelimit.SetShared(cluster.NewRedisLimiter(rdb, ns))
+
 	tokens, err := auth.NewManager(cfg.JWTSecret)
 	if err != nil {
 		return err
@@ -77,6 +91,9 @@ func run() error {
 	reg := metrics.New(version)
 	hub := ws.NewHub()
 	hub.Metrics = reg
+	bus := cluster.NewBus(rdb, cl.InstanceID(), ns)
+	hub.Relay = bus
+	go bus.Run(ctx, hub.DeliverRemote)
 	gifSvc := gif.New(cfg.GIF, rediscache.New(rdb), st, reg)
 	if err := gifSvc.Reload(ctx); err != nil {
 		return fmt.Errorf("loading GIF settings: %w", err)
@@ -89,6 +106,7 @@ func run() error {
 		Auth:    &auth.Service{Tokens: tokens, Users: st},
 		Hub:     hub,
 		Redis:   rdb,
+		Cluster: cl,
 		Gif:     gifSvc,
 		Franker: e2ee.NewFranker(cfg.JWTSecret),
 		Metrics: reg,
@@ -198,6 +216,9 @@ func registerMetrics(reg *metrics.Registry, st *store.Store, rdb *redis.Client) 
 	})
 }
 
+// sweepLockID is the cluster-wide lock of the message sweeper.
+const sweepLockID = 727275
+
 // sweepMessages deletes expired (disappearing) messages, and encrypted
 // messages past DM_RETENTION_DAYS, once a minute until ctx ends.
 func sweepMessages(ctx context.Context, st *store.Store, retentionDays int) {
@@ -208,7 +229,17 @@ func sweepMessages(ctx context.Context, st *store.Store, retentionDays int) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			// only one instance of a cluster sweeps at a time
+			release, ok, err := st.TryLock(ctx, sweepLockID)
+			if err != nil {
+				slog.Error("sweeping expired messages", "err", err)
+				continue
+			}
+			if !ok {
+				continue
+			}
 			n, err := st.DeleteExpiredMessages(ctx, retentionDays)
+			release()
 			if err != nil {
 				slog.Error("sweeping expired messages", "err", err)
 			} else if n > 0 {

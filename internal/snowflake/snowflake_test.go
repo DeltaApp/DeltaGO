@@ -19,7 +19,7 @@ func TestNewHasPrefixAndNumericBody(t *testing.T) {
 
 func TestTimestampRoundTrip(t *testing.T) {
 	nowFunc = func() int64 { return 1_700_000_000 }
-	last = 0
+	last, seq = 0, 0
 	t.Cleanup(func() { nowFunc = defaultNow })
 
 	id := New('m')
@@ -65,5 +65,57 @@ func TestIDsMostlyUnique(t *testing.T) {
 	// ids in a few milliseconds should not collide wholesale.
 	if dupes > 50 {
 		t.Fatalf("too many duplicate ids: %d", dupes)
+	}
+}
+
+func TestWorkerBitsAndRange(t *testing.T) {
+	t.Cleanup(func() { _ = SetWorker(0) })
+	for _, w := range []int{0, 1, 17, MaxWorker} {
+		if err := SetWorker(w); err != nil {
+			t.Fatal(err)
+		}
+		id := New('m')
+		if got := WorkerOf(id); got != w || Worker() != w {
+			t.Errorf("worker %d: WorkerOf=%d Worker=%d", w, got, Worker())
+		}
+	}
+	for _, bad := range []int{-1, MaxWorker + 1, 1000} {
+		if SetWorker(bad) == nil {
+			t.Errorf("SetWorker(%d) should fail", bad)
+		}
+	}
+	if WorkerOf("m") != -1 || WorkerOf("mabc") != -1 {
+		t.Error("malformed ids must give -1")
+	}
+}
+
+func TestInstancesNeverCollide(t *testing.T) {
+	nowFunc = func() int64 { return 1_700_000_000 } // everything in one second
+	last, seq = 0, 0
+	t.Cleanup(func() { nowFunc = defaultNow; _ = SetWorker(0) })
+
+	seen := map[string]int{}
+	for w := 0; w <= MaxWorker; w++ {
+		_ = SetWorker(w)
+		for i := 0; i < 20; i++ {
+			id := New('m')
+			if prev, dup := seen[id]; dup {
+				t.Fatalf("id %s made by worker %d and %d", id, prev, w)
+			}
+			seen[id] = w
+		}
+	}
+}
+
+func TestSequenceCountsWithinASecond(t *testing.T) {
+	nowFunc = func() int64 { return 1_700_000_000 }
+	last, seq = 0, 0
+	t.Cleanup(func() { nowFunc = defaultNow })
+	for want := int64(0); want < 5; want++ {
+		id := New('m')
+		v, _ := strconv.ParseInt(id[1:], 10, 64)
+		if got := v >> 12 & 31; got != want {
+			t.Fatalf("id %d of the second: sequence %d, want %d", want, got, want)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -64,17 +65,32 @@ func Authenticate(a *auth.Service) gin.HandlerFunc {
 	}
 }
 
+var limiterSeq atomic.Int64
+
 // RateLimit allows perMinute requests per minute per user (or per client IP
 // for unauthenticated requests). Every call creates an independent limiter,
 // so each route has its own budget. perMinute <= 0 disables the route.
 func RateLimit(perMinute int) gin.HandlerFunc {
 	l := ratelimit.New(perMinute, time.Minute)
+	// Same number on every instance of one build: routes register in the same order.
+	id := strconv.FormatInt(limiterSeq.Add(1), 10)
 	return func(c *gin.Context) {
 		key := "ip:" + ratelimit.IPKey(c.ClientIP())
 		if u := CurrentUser(c); u != nil {
 			key = "user:" + u.ID
 		}
-		if !l.Allow(key) {
+		allowed, decided := false, false
+		if sh := ratelimit.SharedBackend(); sh != nil && perMinute > 0 {
+			// one budget for the whole cluster, per route and caller
+			rk := "r" + id + "|" + key
+			if ok, err := sh.Allow(c.Request.Context(), rk, perMinute, time.Minute); err == nil {
+				allowed, decided = ok, true
+			}
+		}
+		if !decided {
+			allowed = l.Allow(key) // no shared counter, or it is unreachable
+		}
+		if !allowed {
 			Fail(c, http.StatusTooManyRequests)
 			c.Abort()
 			return
