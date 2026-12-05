@@ -18,7 +18,14 @@ info:
 
     ## Authentication
 
-    Send `Authorization: Bearer <token>`. Tokens are HS256 JWTs valid for one year, obtained from `POST /auth/register` or `POST /auth/login`. Routes marked as not needing credentials work without a token; some of them (such as `GET /guilds/{guildId}`) return more to signed-in members.
+    Send `Authorization: Bearer <accessToken>`. Routes marked as not needing credentials work without a token; some of them (such as `GET /guilds/{guildId}`) return more to signed-in members.
+
+    **Sessions (recommended).** Pass `"session": "cookie"` or `"session": "token"` to `POST /auth/login` or `POST /auth/register`. You get a short-lived **access token** (an HS256 JWT, 10 minutes by default, `expiresIn` says how long) and a **refresh token**. When the access token is about to expire, call `POST /auth/refresh`: it returns a new access token and replaces the refresh token (rotation). A refresh token that is used twice, other than as an immediate retry, ends the whole session. `POST /auth/logout` ends the session; `GET /auth/sessions` and `DELETE /auth/sessions/{sessionId}` list and end a user's sessions.
+
+    - `"session": "cookie"` is for web pages served from the same site as the API. The refresh token travels in an `HttpOnly`, `Secure`, `SameSite` cookie that scripts cannot read. It must be enabled by the operator (`AUTH_ALLOWED_ORIGINS`), the request must come from a listed origin, and every request that uses the cookie must carry the header `X-Delta-CSRF: 1`. Use the `/v1` prefix: the cookie is only sent to `/v1/auth/...`.
+    - `"session": "token"` is for native apps and for a backend acting for a browser (a backend-for-frontend). The refresh token is in the response body (`refreshToken`) and in the request body of `/auth/refresh` and `/auth/logout`; keep it in the OS keychain or in server-side storage, never in `localStorage`.
+
+    **Legacy tokens.** Without `session`, login and register return one `token`, an HS256 JWT valid for one year, as before. The operator can turn this off (`AUTH_LEGACY_TOKENS=false`); new clients should not use it.
 
     ## Errors
 
@@ -34,7 +41,7 @@ info:
     - **Deleted users** are hidden everywhere: `GET /users/{id}` answers `404`, and they are left out of member lists, counts, channel `members` and mention resolution. Messages keep them, anonymized: the author is the built-in `deleted` user.
     - **Binary values** (keys, signatures, ciphertext) are standard base64 strings.
     - **Body size** is limited to 25 MiB.
-    - **CORS**: any origin; allowed request headers `Content-Type, Authorization, X-Delta-Device`.
+    - **CORS**: any origin may call the API with a Bearer token; allowed request headers `Content-Type, Authorization, X-Delta-Device, X-Delta-CSRF`. Cookies (credentialed requests) are accepted only from the origins the operator lists in `AUTH_ALLOWED_ORIGINS`.
 
     ## Direct messages and encryption
 
@@ -53,7 +60,7 @@ info:
     Connect to `wss://{host}/v1/ws`. Frames are JSON text: `{ "op": <integer>, "d": <payload> }`.
 
     1. Within 10 seconds send **IDENTIFY** (op 7): `{ "op": 7, "d": { "type": "Bearer", "token": "<jwt>", "deviceId": "<optional>" } }`. `deviceId` is required to receive encrypted direct messages.
-    2. On failure the server closes with code `4001` (bad token) or `4004` (`deviceId` is not one of the user's devices).
+    2. On failure the server closes with code `4001` (bad token) or `4004` (`deviceId` is not one of the user's devices). The access token only has to be valid at this moment: an open socket keeps working after it expires. Refresh the token before reconnecting, and never put the token in the URL.
     3. On success the server sends **HELLO**; the client then sends **JOIN** with the channels it displays.
 
     | Op | Name | Direction | Payload |
@@ -172,7 +179,8 @@ paths:
       summary: Create an account
       description: |
         `username` is lower-cased and must be 3 to 32 characters of `a-z 0-9 - _ .`, not starting with `-`, `_`
-        or `.`. `handle` defaults to `<username>@deltaapp.net`. Limit: 10 per minute per IP.
+        or `.`. `handle` defaults to `<username>@deltaapp.net`. `session` selects a short-lived session (see
+        **Authentication**); without it the response carries the legacy one-year `token`. Limit: 10 per minute per IP.
       security: []
       requestBody:
         required: true
@@ -189,6 +197,8 @@ paths:
                 $ref: '#/components/schemas/AuthResult'
         '400':
           $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
         '429':
@@ -199,7 +209,7 @@ paths:
       - Auth
       operationId: login
       summary: Sign in
-      description: 'Give `password` and either `username` or `handle`. Limit: 20 per minute per IP.'
+      description: 'Give `password` and either `username` or `handle`. `session` selects a short-lived session (see **Authentication**); without it the response carries the legacy one-year `token`. Limit: 20 per minute per IP.'
       security: []
       requestBody:
         required: true
@@ -217,6 +227,115 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /auth/refresh:
+    post:
+      tags:
+      - Auth
+      operationId: refreshSession
+      summary: Get a new access token
+      description: |
+        Send the refresh token in the body (`session: token`) or let the browser send the cookie (`session: cookie`,
+        with header `X-Delta-CSRF: 1`). The answer carries a new access token and, in a body session, a new
+        `refreshToken`; in a cookie session the cookie is replaced. The old refresh token stops working, except that
+        it is accepted once more for 10 seconds without being replaced, so a retry or a second tab is harmless (that
+        answer has an access token and no new refresh token). Any other reuse of an old token ends the session.
+        Limit: 60 per minute per IP.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/csrf'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+      responses:
+        '200':
+          description: New tokens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '401':
+          description: Missing, unknown, expired or revoked refresh token, or the user is disabled or deleted. A dead cookie is cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /auth/logout:
+    post:
+      tags:
+      - Auth
+      operationId: logout
+      summary: End the current session
+      description: |
+        Revokes the session the refresh token belongs to and clears the cookie. It answers `204` even when the token
+        is unknown, so it can always be called. Access tokens already issued stay valid until they expire. Limit: 60
+        per minute per IP.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/csrf'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshBody'
+      responses:
+        '204':
+          description: Signed out.
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /auth/sessions:
+    get:
+      tags:
+      - Auth
+      operationId: listSessions
+      summary: The signed-in user's live sessions
+      description: '`current` is true for the session of the access token that made this request. Limit: 30 per minute.'
+      responses:
+        '200':
+          description: Live sessions, most recently used first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+  /auth/sessions/{sessionId}:
+    delete:
+      tags:
+      - Auth
+      operationId: revokeSession
+      summary: End one of the user's sessions
+      description: |
+        Its refresh token stops working at once; access tokens already issued stay valid until they expire (10
+        minutes by default). A session of someone else is reported as not found. Limit: 30 per minute.
+      parameters:
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Session ended.
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/Error'
@@ -1447,9 +1566,17 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: 'Token from `POST /auth/login` or `POST /auth/register`, sent as `Authorization: Bearer <token>`. The same
+      description: 'Access token (`accessToken`, or the legacy `token`) from `POST /auth/login`, `POST /auth/register` or `POST /auth/refresh`, sent as `Authorization: Bearer <token>`. The same
         token authenticates the WebSocket (see **Realtime protocol**).'
   parameters:
+    csrf:
+      name: X-Delta-CSRF
+      in: header
+      required: false
+      description: Must be `1` when the refresh token travels in the cookie (cookie sessions). Browsers cannot add a custom header cross-site without a CORS preflight, which only listed origins pass.
+      schema:
+        type: string
+        const: '1'
     userId:
       name: userId
       in: path
@@ -1592,6 +1719,15 @@ components:
               items:
                 type: string
               description: All versions this server answers, newest first.
+    SessionMode:
+      type: string
+      enum:
+      - cookie
+      - token
+      description: |
+        `cookie`: the refresh token is kept in an HttpOnly cookie (web pages on the same site as the API; needs
+        `AUTH_ALLOWED_ORIGINS`). `token`: it is returned in the body (apps, backend-for-frontend). Omit for the
+        legacy one-year token.
     RegisterBody:
       type: object
       required:
@@ -1607,6 +1743,8 @@ components:
         password:
           type: string
           format: password
+        session:
+          $ref: '#/components/schemas/SessionMode'
     Credentials:
       type: object
       required:
@@ -1619,15 +1757,66 @@ components:
         password:
           type: string
           format: password
+        session:
+          $ref: '#/components/schemas/SessionMode'
+    RefreshBody:
+      type: object
+      properties:
+        refreshToken:
+          type: string
+          description: Required in `token` sessions; leave the body out in `cookie` sessions.
     AuthResult:
       type: object
-      required:
-      - token
+      description: |
+        With `session`: `accessToken`, `tokenType`, `expiresIn` and `sessionId`, plus `refreshToken` in a `token`
+        session (a `cookie` session sets the cookie instead). Without `session`: the legacy `token` only. The
+        responses are sent with `Cache-Control: no-store`.
       properties:
+        accessToken:
+          type: string
+        tokenType:
+          const: Bearer
+        expiresIn:
+          type: integer
+          description: Seconds until the access token expires.
+        sessionId:
+          type: string
+        refreshToken:
+          type: string
+          description: Only in `token` sessions, and absent from the answer to a retried refresh.
         token:
           type: string
+          description: Legacy one-year token, returned only when no `session` was requested.
         message:
           type: string
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+        mode:
+          $ref: '#/components/schemas/SessionMode'
+        userAgent:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: Idle expiry; moves forward on every refresh, up to the absolute limit.
+        current:
+          type: boolean
+    SessionList:
+      type: object
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
     Roles:
       type: integer
       description: Bit field. `1` STAFF, `2` BOT, `4` VERIFIED.

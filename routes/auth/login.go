@@ -14,6 +14,9 @@ type loginBody struct {
 	Username string `json:"username"`
 	Handle   string `json:"handle"`
 	Password string `json:"password"`
+	// Session is "cookie" or "token" for a short-lived session, or empty for
+	// the legacy one-year token.
+	Session string `json:"session"`
 }
 
 func loginHandler(d *app.Deps) gin.HandlerFunc {
@@ -23,6 +26,10 @@ func loginHandler(d *app.Deps) gin.HandlerFunc {
 		if err := c.ShouldBindJSON(&body); err != nil ||
 			(body.Username == "" && body.Handle == "") || body.Password == "" {
 			httpx.FailMsg(c, http.StatusBadRequest, "Invalid credentials")
+			return
+		}
+		mode, ok := parseMode(c, d, body.Session)
+		if !ok {
 			return
 		}
 		ctx := c.Request.Context()
@@ -45,6 +52,11 @@ func loginHandler(d *app.Deps) gin.HandlerFunc {
 
 		if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(body.Password)) != nil {
 			httpx.FailMsg(c, http.StatusUnauthorized, "Invalid password")
+			return
+		}
+
+		if mode != modeLegacy {
+			startSession(c, d, user, mode, http.StatusOK, "Logged in successfully")
 			return
 		}
 

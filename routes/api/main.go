@@ -19,6 +19,7 @@ func AddRoutes(g *gin.RouterGroup, d *app.Deps) {
 	addKeyRoutes(g, d)
 	addReportRoutes(g, d)
 	addClusterRoutes(g, d)
+	addSessionRoutes(g, d)
 }
 
 // ceilDiv is integer division rounding up.

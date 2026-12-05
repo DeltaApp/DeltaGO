@@ -1,8 +1,10 @@
 // Package auth issues and verifies API tokens.
 //
-// Tokens are HS256 JWTs signed with a server secret (JWT_SECRET) and are
-// always signature-verified. They carry only the user id and handle, never
-// the password hash.
+// Access tokens are HS256 JWTs signed with a server secret (JWT_SECRET) and
+// are always signature-verified. They carry only the user id, the handle and
+// (for session tokens) the session id, never the password hash. Session
+// access tokens live for minutes and are renewed with an opaque refresh token
+// (see refresh.go). Tokens without a session id are the legacy one-year kind.
 package auth
 
 import (
@@ -26,6 +28,8 @@ const (
 type Claims struct {
 	UserID string `json:"userId"`
 	Handle string `json:"handle"`
+	// SessionID is set on short-lived session tokens and empty on legacy ones.
+	SessionID string `json:"sid,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -43,16 +47,29 @@ func NewManager(secret string) (*Manager, error) {
 	return &Manager{secret: []byte(secret), now: time.Now}, nil
 }
 
-// Generate issues a token valid for one year.
+// Generate issues a legacy token valid for one year.
 func (m *Manager) Generate(userID, handle string) (string, error) {
+	return m.sign(userID, handle, "", tokenTTL)
+}
+
+// GenerateAccess issues a short-lived access token that belongs to a session.
+func (m *Manager) GenerateAccess(userID, handle, sessionID string, ttl time.Duration) (string, error) {
+	if sessionID == "" || ttl <= 0 {
+		return "", errors.New("auth: access token needs a session id and a positive lifetime")
+	}
+	return m.sign(userID, handle, sessionID, ttl)
+}
+
+func (m *Manager) sign(userID, handle, sessionID string, ttl time.Duration) (string, error) {
 	now := m.now()
 	claims := Claims{
-		UserID: userID,
-		Handle: handle,
+		UserID:    userID,
+		Handle:    handle,
+		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(tokenTTL)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
@@ -86,23 +103,36 @@ type UserStore interface {
 type Service struct {
 	Tokens *Manager
 	Users  UserStore
+	// RejectLegacy refuses the one-year tokens that carry no session id, so
+	// every client has to use sessions (AUTH_LEGACY_TOKENS=false).
+	RejectLegacy bool
 }
 
 // UserFromToken returns the user a valid token belongs to, or nil.
 func (s *Service) UserFromToken(ctx context.Context, token string) *model.User {
+	user, _ := s.Resolve(ctx, token)
+	return user
+}
+
+// Resolve is UserFromToken that also returns the token's claims, so callers
+// can tell which session a request belongs to. Both are nil for a bad token.
+func (s *Service) Resolve(ctx context.Context, token string) (*model.User, *Claims) {
 	claims, err := s.Tokens.Parse(token)
 	if err != nil {
-		return nil
+		return nil, nil
+	}
+	if claims.SessionID == "" && s.RejectLegacy {
+		return nil, nil
 	}
 	user, err := s.Users.UserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.Error("auth: loading user for token", "err", err)
-		return nil
+		return nil, nil
 	}
 	if user == nil || user.Handle != claims.Handle {
-		return nil
+		return nil, nil
 	}
-	return user
+	return user, claims
 }
 
 // ValidFor reports whether token is a currently valid token for user.

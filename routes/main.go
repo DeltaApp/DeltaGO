@@ -20,7 +20,11 @@ import (
 // this way every group of routes can be defined in their own file
 // so this one won't be so messy
 func GetRoutes(r *gin.Engine, d *app.Deps) {
-	r.Use(httpx.Metrics(d.Metrics), httpx.VersionHeaderMW(), httpx.CORS(), httpx.BodyLimit(httpx.MaxBodyBytes))
+	var credentialOrigins []string // web origins allowed to send cookies (d.Cfg is nil in some tests)
+	if d.Cfg != nil {
+		credentialOrigins = d.Cfg.AuthAllowedOrigins
+	}
+	r.Use(httpx.Metrics(d.Metrics), httpx.VersionHeaderMW(), httpx.CORS(credentialOrigins), httpx.BodyLimit(httpx.MaxBodyBytes))
 	r.NoRoute(func(c *gin.Context) { httpx.Fail(c, http.StatusNotFound) })
 
 	// Operational endpoints and static files are not versioned.

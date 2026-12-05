@@ -61,7 +61,7 @@ internet.
 | `delta_server_start_time_seconds` | gauge | none | Unix time the process started. |
 | `delta_server_http_requests_total` | counter | `method`, `route`, `status_class` | HTTP requests handled. |
 | `delta_server_http_request_duration_seconds` | summary | `route` | Time to handle a request. |
-| `delta_server_auth_requests_total` | counter | `kind` = `login` \| `register`, `outcome` = `ok` \| `error` | Sign-in and registration attempts. |
+| `delta_server_auth_requests_total` | counter | `kind` = `login` \| `register` \| `refresh` \| `logout`, `outcome` = `ok` \| `error` | Sign-in, registration, token refresh and sign-out attempts. |
 | `delta_server_messages_total` | counter | `event` = `created` \| `deleted` | Messages created or deleted through the API. |
 | `delta_server_websocket_connections` | gauge | none | Authenticated WebSocket connections open right now. |
 | `delta_server_websocket_connects_total` | counter | `outcome` = `accepted` \| `rejected` | WebSocket connection attempts that completed the upgrade. |

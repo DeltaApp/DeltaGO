@@ -103,7 +103,7 @@ func run() error {
 		Cfg:     cfg,
 		Store:   st,
 		Tokens:  tokens,
-		Auth:    &auth.Service{Tokens: tokens, Users: st},
+		Auth:    &auth.Service{Tokens: tokens, Users: st, RejectLegacy: !cfg.AuthLegacyTokens},
 		Hub:     hub,
 		Redis:   rdb,
 		Cluster: cl,
@@ -239,11 +239,17 @@ func sweepMessages(ctx context.Context, st *store.Store, retentionDays int) {
 				continue
 			}
 			n, err := st.DeleteExpiredMessages(ctx, retentionDays)
+			sessions, serr := st.SweepSessions(ctx)
 			release()
 			if err != nil {
 				slog.Error("sweeping expired messages", "err", err)
 			} else if n > 0 {
 				slog.Info("expired messages deleted", "count", n)
+			}
+			if serr != nil {
+				slog.Error("sweeping ended sessions", "err", serr)
+			} else if sessions > 0 {
+				slog.Info("ended sessions deleted", "count", sessions)
 			}
 		}
 	}

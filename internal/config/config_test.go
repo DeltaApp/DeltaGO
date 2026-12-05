@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(m map[string]string) func(string) string {
@@ -62,6 +63,17 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"neg retention":   {"DM_RETENTION_DAYS": "-1"},
 		"big retention":   {"DM_RETENTION_DAYS": "99999"},
 		"text retention":  {"DM_RETENTION_DAYS": "week"},
+		"short access":    {"AUTH_ACCESS_TTL": "10s"},
+		"long access":     {"AUTH_ACCESS_TTL": "48h"},
+		"text access":     {"AUTH_ACCESS_TTL": "soon"},
+		"zero idle":       {"AUTH_SESSION_IDLE_DAYS": "0"},
+		"max < idle":      {"AUTH_SESSION_IDLE_DAYS": "30", "AUTH_SESSION_MAX_DAYS": "7"},
+		"wildcard origin": {"AUTH_ALLOWED_ORIGINS": "*"},
+		"http origin":     {"AUTH_ALLOWED_ORIGINS": "http://app.example.com"},
+		"bad samesite":    {"AUTH_COOKIE_SAMESITE": "sometimes"},
+		"none insecure":   {"AUTH_COOKIE_SAMESITE": "none", "AUTH_COOKIE_SECURE": "false"},
+		"relative path":   {"AUTH_COOKIE_PATH": "v1/auth"},
+		"bad legacy flag": {"AUTH_LEGACY_TOKENS": "maybe"},
 	}
 	for name, override := range cases {
 		e := validEnv()
@@ -144,5 +156,41 @@ func TestLoadDMRetention(t *testing.T) {
 	cfg, err := Load(env(e))
 	if err != nil || cfg.DMRetentionDays != 30 {
 		t.Fatalf("got %v, %v", cfg, err)
+	}
+}
+
+func TestAuthDefaults(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthAccessTTL != 10*time.Minute || cfg.AuthIdleTTL != 30*24*time.Hour || cfg.AuthMaxTTL != 90*24*time.Hour {
+		t.Errorf("lifetimes: %v %v %v", cfg.AuthAccessTTL, cfg.AuthIdleTTL, cfg.AuthMaxTTL)
+	}
+	if len(cfg.AuthAllowedOrigins) != 0 {
+		t.Errorf("cookie sessions must be off by default, origins = %v", cfg.AuthAllowedOrigins)
+	}
+	if !cfg.AuthCookieSecure || cfg.AuthCookieSameSite != "strict" || cfg.AuthCookiePath != "/v1/auth" || !cfg.AuthLegacyTokens {
+		t.Errorf("defaults: %+v", cfg)
+	}
+}
+
+func TestAuthOverrides(t *testing.T) {
+	e := validEnv()
+	e["AUTH_ACCESS_TTL"] = "5m"
+	e["AUTH_SESSION_IDLE_DAYS"] = "7"
+	e["AUTH_SESSION_MAX_DAYS"] = "14"
+	e["AUTH_ALLOWED_ORIGINS"] = "https://app.example.com, http://localhost:1420"
+	e["AUTH_COOKIE_SAMESITE"] = "Lax"
+	e["AUTH_LEGACY_TOKENS"] = "false"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AuthAccessTTL != 5*time.Minute || cfg.AuthIdleTTL != 7*24*time.Hour || cfg.AuthMaxTTL != 14*24*time.Hour {
+		t.Errorf("lifetimes: %v %v %v", cfg.AuthAccessTTL, cfg.AuthIdleTTL, cfg.AuthMaxTTL)
+	}
+	if len(cfg.AuthAllowedOrigins) != 2 || cfg.AuthCookieSameSite != "lax" || cfg.AuthLegacyTokens {
+		t.Errorf("overrides: %+v", cfg)
 	}
 }

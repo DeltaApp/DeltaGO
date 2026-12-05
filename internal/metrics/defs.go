@@ -35,7 +35,7 @@ var Defs = []Def{
 	{Name: HTTPDuration, Kind: Summary, Labels: []string{"route"}, MaxSeries: 100,
 		Help: "Time taken to handle an HTTP request, per route. WebSocket upgrades are not timed."},
 	{Name: AuthRequests, Kind: Counter, Labels: []string{"kind", "outcome"},
-		Help: "Sign-in and registration attempts (kind login or register, outcome ok or error)."},
+		Help: "Sign-in, registration, token refresh and sign-out attempts (kind login, register, refresh or logout, outcome ok or error)."},
 	{Name: Messages, Kind: Counter, Labels: []string{"event"},
 		Help: "Messages created or deleted through the API (label event: created or deleted)."},
 	{Name: WSConnections, Kind: Gauge,

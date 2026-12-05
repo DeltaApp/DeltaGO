@@ -17,7 +17,10 @@ import (
 	"deltaapp.net/server/internal/ratelimit"
 )
 
-const userKey = "delta.user"
+const (
+	userKey    = "delta.user"
+	sessionKey = "delta.session"
+)
 
 // MaxBodyBytes is the largest accepted request body (25 MiB).
 const MaxBodyBytes = 25 << 20
@@ -42,6 +45,14 @@ func CurrentUser(c *gin.Context) *model.User {
 	return u
 }
 
+// CurrentSessionID returns the id of the session the request's access token
+// belongs to, or "" (no token, or a legacy one-year token).
+func CurrentSessionID(c *gin.Context) string {
+	v, _ := c.Get(sessionKey)
+	id, _ := v.(string)
+	return id
+}
+
 // Authenticate reads the Authorization header. A request with no header goes
 // through unauthenticated (routes decide whether that is allowed); a header
 // that is not a Bearer token is rejected, and a Bearer token that is invalid
@@ -56,8 +67,9 @@ func Authenticate(a *auth.Service) gin.HandlerFunc {
 				return
 			}
 			if token != "" {
-				if u := a.UserFromToken(c.Request.Context(), token); u != nil && !(u.Disabled && u.Deleted) {
+				if u, claims := a.Resolve(c.Request.Context(), token); u != nil && !(u.Disabled && u.Deleted) {
 					c.Set(userKey, u)
+					c.Set(sessionKey, claims.SessionID)
 				}
 			}
 		}
@@ -100,13 +112,20 @@ func RateLimit(perMinute int) gin.HandlerFunc {
 }
 
 // CORS allows any origin with credentials.
-func CORS() gin.HandlerFunc {
+func CORS(credentialOrigins []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if origin := c.GetHeader("Origin"); origin != "" {
 			h := c.Writer.Header()
+			// The API is public and authenticates with a Bearer header, so any
+			// origin may call it. Cookies are another matter: a page may send
+			// and read credentialed requests only if its origin was listed in
+			// AUTH_ALLOWED_ORIGINS. Reflecting every origin together with
+			// credentials would let any website use a visitor's refresh cookie.
 			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Credentials", "true")
-			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Delta-Device")
+			if auth.OriginAllowed(credentialOrigins, origin) {
+				h.Set("Access-Control-Allow-Credentials", "true")
+			}
+			h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Delta-Device, X-Delta-CSRF")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH")
 			h.Add("Vary", "Origin")
 			if c.Request.Method == http.MethodOptions {

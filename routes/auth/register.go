@@ -24,6 +24,9 @@ type registerBody struct {
 	Username string `json:"username"`
 	Handle   string `json:"handle"`
 	Password string `json:"password"`
+	// Session is "cookie" or "token" for a short-lived session, or empty for
+	// the legacy one-year token.
+	Session string `json:"session"`
 }
 
 func registerHandler(d *app.Deps) gin.HandlerFunc {
@@ -32,6 +35,10 @@ func registerHandler(d *app.Deps) gin.HandlerFunc {
 		var body registerBody
 		if err := c.ShouldBindJSON(&body); err != nil || body.Username == "" || body.Password == "" {
 			httpx.FailMsg(c, http.StatusBadRequest, "Invalid credentials")
+			return
+		}
+		mode, ok := parseMode(c, d, body.Session)
+		if !ok {
 			return
 		}
 		ctx := c.Request.Context()
@@ -69,10 +76,13 @@ func registerHandler(d *app.Deps) gin.HandlerFunc {
 		}
 
 		id := snowflake.New('u')
-		token, err := d.Tokens.Generate(id, handle)
-		if err != nil {
-			httpx.ServerError(c, err)
-			return
+		token := "" // sessions keep no long-lived token on the user
+		if mode == modeLegacy {
+			token, err = d.Tokens.Generate(id, handle)
+			if err != nil {
+				httpx.ServerError(c, err)
+				return
+			}
 		}
 
 		user := &model.User{
@@ -92,6 +102,10 @@ func registerHandler(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 
+		if mode != modeLegacy {
+			startSession(c, d, user, mode, http.StatusCreated, "Registered successfully")
+			return
+		}
 		c.JSON(http.StatusCreated, gin.H{"token": token, "message": "Registered successfully"})
 	}
 }

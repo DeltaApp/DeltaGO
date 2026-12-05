@@ -75,6 +75,27 @@ Known limits:
   While instances of two builds that register routes in a different order run together, a route's budget can
   briefly be split or mixed with another route's. It settles once every instance runs the same build.
 
+## Sessions and tokens
+
+Clients sign in with `"session": "cookie"` or `"session": "token"` (login and register) and get a **short-lived access
+token** (10 minutes by default) plus a **rotating refresh token**:
+
+- The refresh token is opaque and only its SHA-256 is stored. Each `POST /v1/auth/refresh` replaces it. The previous one
+  is accepted once more for 10 seconds (a retry or a second tab); any later reuse revokes the whole session.
+- `cookie` sessions keep the refresh token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie that page scripts cannot
+  read. They are **off until `AUTH_ALLOWED_ORIGINS` lists the web origins** that may use them, they need the header
+  `X-Delta-CSRF: 1`, and the `Origin` of the request must be listed. `token` sessions return the refresh token in the body,
+  for native apps (keep it in the OS keychain) and for a backend-for-frontend.
+- Sessions end after `AUTH_SESSION_IDLE_DAYS` without use or `AUTH_SESSION_MAX_DAYS` in total, at most 25 per user.
+  `GET /v1/auth/sessions` lists them, `DELETE /v1/auth/sessions/{id}` and `POST /v1/auth/logout` end them.
+- CORS no longer sends `Access-Control-Allow-Credentials` to arbitrary origins, only to the listed ones.
+- Without `session`, login and register still return the one-year `token`. Set `AUTH_LEGACY_TOKENS=false` once clients
+  have moved: those tokens then stop working at once. Changing `JWT_SECRET` ends every token and session at once.
+
+Limits: an access token that was already issued stays valid until it expires, even after its session is revoked, so keep
+`AUTH_ACCESS_TTL` short. An open WebSocket is not closed when its session ends. See
+[docs/AUTH_CLIENTS.md](docs/AUTH_CLIENTS.md) for how the web and Tauri clients should use this.
+
 ## GIF provider
 
 The GIF route is a cached proxy for any provider that answers like Tenor v2
@@ -122,8 +143,12 @@ Every route lives under `/v1` (see *Versioning* below). Authenticate with
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/auth/register` | `{username, password, handle?}` → `{token}` |
-| POST | `/auth/login` | `{username \| handle, password}` → `{token}` |
+| POST | `/auth/register` | `{username, password, handle?, session?}` → `{accessToken, expiresIn, sessionId, refreshToken?}`, or `{token}` without `session` |
+| POST | `/auth/login` | `{username \| handle, password, session?}` → same as register |
+| POST | `/auth/refresh` | `{refreshToken}` (token sessions) or the cookie (cookie sessions) → new `accessToken` and refresh token |
+| POST | `/auth/logout` | `{refreshToken}` or the cookie → `204`, ends the session |
+| GET | `/auth/sessions` | the user's live sessions |
+| DELETE | `/auth/sessions/{id}` | end one session → `204` |
 | GET | `/info` | `{name, gif:{enabled, provider, endpoint}, api:{version, supported}}` |
 | GET | `/users/:userId` | `@me` returns your private data |
 | PATCH | `/users/@me` | change `username` and/or `avatar` (URL, `null` = default) |
@@ -214,8 +239,10 @@ clients that don't answer within 4 s.
 
 ## Security notes
 
-- Tokens are HS256 JWTs signed with `JWT_SECRET` and always verified; they
-  contain only the user id and handle.
+- Access tokens are HS256 JWTs signed with `JWT_SECRET` and always verified; they
+  contain only the user id, the handle and the session id. Refresh tokens are random,
+  stored only as a hash, rotated on every use, and a reused one ends its session
+  (see [Sessions and tokens](#sessions-and-tokens)).
 - Only staff can point the GIF proxy at a provider URL; treat that role as trusted.
 - Staff cannot read end-to-end encrypted direct messages.
 

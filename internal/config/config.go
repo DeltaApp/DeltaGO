@@ -3,12 +3,14 @@
 package config
 
 import (
+	"deltaapp.net/server/internal/auth"
 	"deltaapp.net/server/internal/cluster"
 	"deltaapp.net/server/internal/snowflake"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"deltaapp.net/server/internal/gif"
 )
@@ -36,6 +38,16 @@ type Config struct {
 	NodeName      string // display name of this instance, default: host name
 	AdvertiseAddr string // address other instances can reach this one at, default: detected
 	WorkerID      int    // pin this instance to a worker slot 0-31, -1 = pick a free one
+
+	// Sessions and tokens (all optional; see README "Sessions and tokens").
+	AuthAccessTTL      time.Duration // lifetime of a session access token
+	AuthIdleTTL        time.Duration // a session ends after this long without a refresh
+	AuthMaxTTL         time.Duration // a session ends after this long in total
+	AuthAllowedOrigins []string      // web origins that may use cookie sessions (empty = cookie sessions off)
+	AuthCookieSecure   bool          // Secure attribute (and __Secure- name) of the refresh cookie
+	AuthCookieSameSite string        // strict, lax or none
+	AuthCookiePath     string        // Path of the refresh cookie
+	AuthLegacyTokens   bool          // still accept and issue the one-year tokens
 }
 
 // MinSecretLen is the minimum accepted JWT secret length in bytes.
@@ -85,6 +97,10 @@ func Load(getenv func(string) string) (*Config, error) {
 		} else {
 			cfg.WorkerID = n
 		}
+	}
+
+	if err := loadAuth(cfg, get); err != nil {
+		errs = append(errs, err)
 	}
 
 	if cfg.ServerName == "" {
@@ -141,4 +157,81 @@ func hasPrefix(s string, prefixes ...string) bool {
 		}
 	}
 	return false
+}
+
+// loadAuth reads the session and token settings.
+func loadAuth(cfg *Config, get func(string) string) error {
+	var errs []error
+	dur := func(name string, def, lo, hi time.Duration) time.Duration {
+		v := get(name)
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d < lo || d > hi {
+			errs = append(errs, fmt.Errorf("%s must be a duration from %s to %s (for example %s), got %q", name, lo, hi, def, v))
+			return def
+		}
+		return d
+	}
+	days := func(name string, def, lo, hi int) time.Duration {
+		v := get(name)
+		if v == "" {
+			return time.Duration(def) * 24 * time.Hour
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < lo || n > hi {
+			errs = append(errs, fmt.Errorf("%s must be a whole number of days from %d to %d, got %q", name, lo, hi, v))
+			return time.Duration(def) * 24 * time.Hour
+		}
+		return time.Duration(n) * 24 * time.Hour
+	}
+	boolean := func(name string, def bool) bool {
+		v := get(name)
+		if v == "" {
+			return def
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s must be 1/true or 0/false, got %q", name, v))
+			return def
+		}
+		return b
+	}
+
+	cfg.AuthAccessTTL = dur("AUTH_ACCESS_TTL", 10*time.Minute, time.Minute, time.Hour)
+	cfg.AuthIdleTTL = days("AUTH_SESSION_IDLE_DAYS", 30, 1, 365)
+	cfg.AuthMaxTTL = days("AUTH_SESSION_MAX_DAYS", 90, 1, 730)
+	if cfg.AuthMaxTTL < cfg.AuthIdleTTL {
+		errs = append(errs, errors.New("AUTH_SESSION_MAX_DAYS must not be smaller than AUTH_SESSION_IDLE_DAYS"))
+	}
+
+	origins, err := auth.ParseOrigins(get("AUTH_ALLOWED_ORIGINS"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("AUTH_ALLOWED_ORIGINS: %w", err))
+	}
+	cfg.AuthAllowedOrigins = origins
+
+	cfg.AuthCookieSecure = boolean("AUTH_COOKIE_SECURE", true)
+	cfg.AuthCookieSameSite = strings.ToLower(get("AUTH_COOKIE_SAMESITE"))
+	switch cfg.AuthCookieSameSite {
+	case "":
+		cfg.AuthCookieSameSite = "strict"
+	case "strict", "lax", "none":
+	default:
+		errs = append(errs, fmt.Errorf("AUTH_COOKIE_SAMESITE must be strict, lax or none, got %q", get("AUTH_COOKIE_SAMESITE")))
+	}
+	if cfg.AuthCookieSameSite == "none" && !cfg.AuthCookieSecure {
+		errs = append(errs, errors.New("AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true"))
+	}
+	cfg.AuthCookiePath = get("AUTH_COOKIE_PATH")
+	if cfg.AuthCookiePath == "" {
+		cfg.AuthCookiePath = "/v1/auth"
+	}
+	if !strings.HasPrefix(cfg.AuthCookiePath, "/") {
+		errs = append(errs, errors.New("AUTH_COOKIE_PATH must start with /"))
+	}
+	cfg.AuthLegacyTokens = boolean("AUTH_LEGACY_TOKENS", true)
+
+	return errors.Join(errs...)
 }
