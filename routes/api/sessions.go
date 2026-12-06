@@ -18,7 +18,7 @@ func addSessionRoutes(g *gin.RouterGroup, d *app.Deps) {
 }
 
 // listSessions shows the caller's live sessions. "current" marks the one the
-// request's access token belongs to (none for a legacy one-year token).
+// request's access token belongs to.
 func listSessions(d *app.Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := httpx.CurrentUser(c)

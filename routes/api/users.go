@@ -164,9 +164,9 @@ func deleteUser(d *app.Deps) gin.HandlerFunc {
 		}
 
 		// soft delete: keep the row so existing messages still resolve their author,
-		// but make the account unusable, to be actually deleted later
-		// TODO: also invalidate this user's tokens and sessions here, and
-		// disconnect their websocket connections.
+		// but make the account unusable, to be actually deleted later. The store
+		// revokes its sessions; access tokens stop working at once because
+		// Authenticate refuses deleted users. Open websockets are not closed.
 		if err := d.Store.SoftDeleteUser(ctx, target.ID); err != nil {
 			httpx.ServerError(c, err)
 			return

@@ -46,7 +46,7 @@ func CurrentUser(c *gin.Context) *model.User {
 }
 
 // CurrentSessionID returns the id of the session the request's access token
-// belongs to, or "" (no token, or a legacy one-year token).
+// belongs to, or "" when the request is not authenticated.
 func CurrentSessionID(c *gin.Context) string {
 	v, _ := c.Get(sessionKey)
 	id, _ := v.(string)

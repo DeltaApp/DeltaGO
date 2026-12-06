@@ -47,7 +47,6 @@ type Config struct {
 	AuthCookieSecure   bool          // Secure attribute (and __Secure- name) of the refresh cookie
 	AuthCookieSameSite string        // strict, lax or none
 	AuthCookiePath     string        // Path of the refresh cookie
-	AuthLegacyTokens   bool          // still accept and issue the one-year tokens
 }
 
 // MinSecretLen is the minimum accepted JWT secret length in bytes.
@@ -231,7 +230,6 @@ func loadAuth(cfg *Config, get func(string) string) error {
 	if !strings.HasPrefix(cfg.AuthCookiePath, "/") {
 		errs = append(errs, errors.New("AUTH_COOKIE_PATH must start with /"))
 	}
-	cfg.AuthLegacyTokens = boolean("AUTH_LEGACY_TOKENS", true)
 
 	return errors.Join(errs...)
 }

@@ -73,7 +73,6 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"bad samesite":    {"AUTH_COOKIE_SAMESITE": "sometimes"},
 		"none insecure":   {"AUTH_COOKIE_SAMESITE": "none", "AUTH_COOKIE_SECURE": "false"},
 		"relative path":   {"AUTH_COOKIE_PATH": "v1/auth"},
-		"bad legacy flag": {"AUTH_LEGACY_TOKENS": "maybe"},
 	}
 	for name, override := range cases {
 		e := validEnv()
@@ -170,7 +169,7 @@ func TestAuthDefaults(t *testing.T) {
 	if len(cfg.AuthAllowedOrigins) != 0 {
 		t.Errorf("cookie sessions must be off by default, origins = %v", cfg.AuthAllowedOrigins)
 	}
-	if !cfg.AuthCookieSecure || cfg.AuthCookieSameSite != "strict" || cfg.AuthCookiePath != "/v1/auth" || !cfg.AuthLegacyTokens {
+	if !cfg.AuthCookieSecure || cfg.AuthCookieSameSite != "strict" || cfg.AuthCookiePath != "/v1/auth" {
 		t.Errorf("defaults: %+v", cfg)
 	}
 }
@@ -182,7 +181,6 @@ func TestAuthOverrides(t *testing.T) {
 	e["AUTH_SESSION_MAX_DAYS"] = "14"
 	e["AUTH_ALLOWED_ORIGINS"] = "https://app.example.com, http://localhost:1420"
 	e["AUTH_COOKIE_SAMESITE"] = "Lax"
-	e["AUTH_LEGACY_TOKENS"] = "false"
 	cfg, err := Load(env(e))
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +188,7 @@ func TestAuthOverrides(t *testing.T) {
 	if cfg.AuthAccessTTL != 5*time.Minute || cfg.AuthIdleTTL != 7*24*time.Hour || cfg.AuthMaxTTL != 14*24*time.Hour {
 		t.Errorf("lifetimes: %v %v %v", cfg.AuthAccessTTL, cfg.AuthIdleTTL, cfg.AuthMaxTTL)
 	}
-	if len(cfg.AuthAllowedOrigins) != 2 || cfg.AuthCookieSameSite != "lax" || cfg.AuthLegacyTokens {
+	if len(cfg.AuthAllowedOrigins) != 2 || cfg.AuthCookieSameSite != "lax" {
 		t.Errorf("overrides: %+v", cfg)
 	}
 }

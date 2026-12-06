@@ -2,9 +2,8 @@
 //
 // Access tokens are HS256 JWTs signed with a server secret (JWT_SECRET) and
 // are always signature-verified. They carry only the user id, the handle and
-// (for session tokens) the session id, never the password hash. Session
-// access tokens live for minutes and are renewed with an opaque refresh token
-// (see refresh.go). Tokens without a session id are the legacy one-year kind.
+// the session id, never the password hash. Access tokens live for minutes and
+// are renewed with an opaque refresh token (see refresh.go).
 package auth
 
 import (
@@ -19,17 +18,14 @@ import (
 	"deltaapp.net/server/internal/model"
 )
 
-const (
-	issuer   = "Delta"
-	tokenTTL = 365 * 24 * time.Hour
-)
+const issuer = "Delta"
 
 // Claims is the JWT payload.
 type Claims struct {
 	UserID string `json:"userId"`
 	Handle string `json:"handle"`
-	// SessionID is set on short-lived session tokens and empty on legacy ones.
-	SessionID string `json:"sid,omitempty"`
+	// SessionID is the session the token belongs to; Parse requires it.
+	SessionID string `json:"sid"`
 	jwt.RegisteredClaims
 }
 
@@ -47,20 +43,11 @@ func NewManager(secret string) (*Manager, error) {
 	return &Manager{secret: []byte(secret), now: time.Now}, nil
 }
 
-// Generate issues a legacy token valid for one year.
-func (m *Manager) Generate(userID, handle string) (string, error) {
-	return m.sign(userID, handle, "", tokenTTL)
-}
-
 // GenerateAccess issues a short-lived access token that belongs to a session.
 func (m *Manager) GenerateAccess(userID, handle, sessionID string, ttl time.Duration) (string, error) {
 	if sessionID == "" || ttl <= 0 {
 		return "", errors.New("auth: access token needs a session id and a positive lifetime")
 	}
-	return m.sign(userID, handle, sessionID, ttl)
-}
-
-func (m *Manager) sign(userID, handle, sessionID string, ttl time.Duration) (string, error) {
 	now := m.now()
 	claims := Claims{
 		UserID:    userID,
@@ -88,7 +75,7 @@ func (m *Manager) Parse(token string) (*Claims, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth: invalid token: %w", err)
 	}
-	if !parsed.Valid || claims.UserID == "" {
+	if !parsed.Valid || claims.UserID == "" || claims.SessionID == "" {
 		return nil, errors.New("auth: invalid token")
 	}
 	return claims, nil
@@ -103,9 +90,6 @@ type UserStore interface {
 type Service struct {
 	Tokens *Manager
 	Users  UserStore
-	// RejectLegacy refuses the one-year tokens that carry no session id, so
-	// every client has to use sessions (AUTH_LEGACY_TOKENS=false).
-	RejectLegacy bool
 }
 
 // UserFromToken returns the user a valid token belongs to, or nil.
@@ -121,9 +105,6 @@ func (s *Service) Resolve(ctx context.Context, token string) (*model.User, *Clai
 	if err != nil {
 		return nil, nil
 	}
-	if claims.SessionID == "" && s.RejectLegacy {
-		return nil, nil
-	}
 	user, err := s.Users.UserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.Error("auth: loading user for token", "err", err)
@@ -133,10 +114,4 @@ func (s *Service) Resolve(ctx context.Context, token string) (*model.User, *Clai
 		return nil, nil
 	}
 	return user, claims
-}
-
-// ValidFor reports whether token is a currently valid token for user.
-func (s *Service) ValidFor(token string, user *model.User) bool {
-	claims, err := s.Tokens.Parse(token)
-	return err == nil && claims.UserID == user.ID && claims.Handle == user.Handle
 }

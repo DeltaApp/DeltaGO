@@ -20,12 +20,10 @@ info:
 
     Send `Authorization: Bearer <accessToken>`. Routes marked as not needing credentials work without a token; some of them (such as `GET /guilds/{guildId}`) return more to signed-in members.
 
-    **Sessions (recommended).** Pass `"session": "cookie"` or `"session": "token"` to `POST /auth/login` or `POST /auth/register`. You get a short-lived **access token** (an HS256 JWT, 10 minutes by default, `expiresIn` says how long) and a **refresh token**. When the access token is about to expire, call `POST /auth/refresh`: it returns a new access token and replaces the refresh token (rotation). A refresh token that is used twice, other than as an immediate retry, ends the whole session. `POST /auth/logout` ends the session; `GET /auth/sessions` and `DELETE /auth/sessions/{sessionId}` list and end a user's sessions.
+    **Sessions.** Pass `"session": "cookie"` or `"session": "token"` to `POST /auth/login` or `POST /auth/register`. You get a short-lived **access token** (an HS256 JWT, 10 minutes by default, `expiresIn` says how long) and a **refresh token**. When the access token is about to expire, call `POST /auth/refresh`: it returns a new access token and replaces the refresh token (rotation). A refresh token that is used twice, other than as an immediate retry, ends the whole session. `POST /auth/logout` ends the session; `GET /auth/sessions` and `DELETE /auth/sessions/{sessionId}` list and end a user's sessions.
 
     - `"session": "cookie"` is for web pages served from the same site as the API. The refresh token travels in an `HttpOnly`, `Secure`, `SameSite` cookie that scripts cannot read. It must be enabled by the operator (`AUTH_ALLOWED_ORIGINS`), the request must come from a listed origin, and every request that uses the cookie must carry the header `X-Delta-CSRF: 1`. Use the `/v1` prefix: the cookie is only sent to `/v1/auth/...`.
     - `"session": "token"` is for native apps and for a backend acting for a browser (a backend-for-frontend). The refresh token is in the response body (`refreshToken`) and in the request body of `/auth/refresh` and `/auth/logout`; keep it in the OS keychain or in server-side storage, never in `localStorage`.
-
-    **Legacy tokens.** Without `session`, login and register return one `token`, an HS256 JWT valid for one year, as before. The operator can turn this off (`AUTH_LEGACY_TOKENS=false`); new clients should not use it.
 
     ## Errors
 
@@ -179,8 +177,8 @@ paths:
       summary: Create an account
       description: |
         `username` is lower-cased and must be 3 to 32 characters of `a-z 0-9 - _ .`, not starting with `-`, `_`
-        or `.`. `handle` defaults to `<username>@deltaapp.net`. `session` selects a short-lived session (see
-        **Authentication**); without it the response carries the legacy one-year `token`. Limit: 10 per minute per IP.
+        or `.`. `handle` defaults to `<username>@deltaapp.net`. `session` (required) selects the kind of
+        session (see **Authentication**). Limit: 10 per minute per IP.
       security: []
       requestBody:
         required: true
@@ -209,7 +207,7 @@ paths:
       - Auth
       operationId: login
       summary: Sign in
-      description: 'Give `password` and either `username` or `handle`. `session` selects a short-lived session (see **Authentication**); without it the response carries the legacy one-year `token`. Limit: 20 per minute per IP.'
+      description: 'Give `password` and either `username` or `handle`. `session` (required) selects the kind of session (see **Authentication**). Limit: 20 per minute per IP.'
       security: []
       requestBody:
         required: true
@@ -892,8 +890,7 @@ paths:
       description: |
         Newest messages first selected, returned **oldest first**. Use `before` to page back. Send the
         `X-Delta-Device` header to receive this device's `ciphertext` on each message; a message the device has
-        no envelope for (for example one it sent itself) comes without `ciphertext`. Also served at
-        `/channels/@me/{channelId}/messages`. Limit: 40 per minute.
+        no envelope for (for example one it sent itself) comes without `ciphertext`. Limit: 40 per minute.
       parameters:
       - $ref: '#/components/parameters/channelId'
       - $ref: '#/components/parameters/deviceHeader'
@@ -946,7 +943,7 @@ paths:
         (`X-Delta-Device`, required). If the list does not match the server's current devices nothing is stored
         and the answer is `409` with `missing` and `extra` device ids: fetch keys with `GET /users/{userId}/keys`
         (or `GET /devices`), then send again. The server cannot read the message. It records no read receipt and
-        no counter. Also served at `/channels/@me/{channelId}/messages`. Limit: 120 per minute.
+        no counter. Limit: 120 per minute.
       parameters:
       - $ref: '#/components/parameters/channelId'
       - $ref: '#/components/parameters/deviceHeader'
@@ -983,8 +980,7 @@ paths:
       - Direct messages
       operationId: deleteDirectMessage
       summary: Delete one of your direct messages
-      description: 'Author only. Sends `MESSAGE_DELETE` to both people. Also served at `/channels/@me/{channelId}/messages/{messageId}`.
-        Limit: 30 per minute.'
+      description: 'Author only. Sends `MESSAGE_DELETE` to both people. Limit: 30 per minute.'
       parameters:
       - $ref: '#/components/parameters/channelId'
       - $ref: '#/components/parameters/messageId'
@@ -1566,7 +1562,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: 'Access token (`accessToken`, or the legacy `token`) from `POST /auth/login`, `POST /auth/register` or `POST /auth/refresh`, sent as `Authorization: Bearer <token>`. The same
+      description: 'Access token (`accessToken`) from `POST /auth/login`, `POST /auth/register` or `POST /auth/refresh`, sent as `Authorization: Bearer <token>`. The same
         token authenticates the WebSocket (see **Realtime protocol**).'
   parameters:
     csrf:
@@ -1726,13 +1722,13 @@ components:
       - token
       description: |
         `cookie`: the refresh token is kept in an HttpOnly cookie (web pages on the same site as the API; needs
-        `AUTH_ALLOWED_ORIGINS`). `token`: it is returned in the body (apps, backend-for-frontend). Omit for the
-        legacy one-year token.
+        `AUTH_ALLOWED_ORIGINS`). `token`: it is returned in the body (apps, backend-for-frontend).
     RegisterBody:
       type: object
       required:
       - username
       - password
+      - session
       properties:
         username:
           type: string
@@ -1749,6 +1745,7 @@ components:
       type: object
       required:
       - password
+      - session
       properties:
         username:
           type: string
@@ -1768,9 +1765,8 @@ components:
     AuthResult:
       type: object
       description: |
-        With `session`: `accessToken`, `tokenType`, `expiresIn` and `sessionId`, plus `refreshToken` in a `token`
-        session (a `cookie` session sets the cookie instead). Without `session`: the legacy `token` only. The
-        responses are sent with `Cache-Control: no-store`.
+        `accessToken`, `tokenType`, `expiresIn` and `sessionId`, plus `refreshToken` in a `token` session (a
+        `cookie` session sets the cookie instead). Sent with `Cache-Control: no-store`.
       properties:
         accessToken:
           type: string
@@ -1784,9 +1780,6 @@ components:
         refreshToken:
           type: string
           description: Only in `token` sessions, and absent from the answer to a retried refresh.
-        token:
-          type: string
-          description: Legacy one-year token, returned only when no `session` was requested.
         message:
           type: string
     Session:

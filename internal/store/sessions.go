@@ -46,7 +46,7 @@ const (
 // CreateSession stores a new session holding the hash of its first refresh
 // token. idle is how long it lives without use, max how long in total; both
 // are counted on the database clock. It fills in the time fields of sess.
-func (s *Store) CreateSession(ctx context.Context, sess *Session, refreshHash []byte, idle, max time.Duration) error {
+func (s *Store) CreateSession(ctx context.Context, sess *Session, refreshHash []byte, idle time.Duration, max time.Duration) error {
 	if max < idle {
 		idle = max
 	}

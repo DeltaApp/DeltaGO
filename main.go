@@ -103,7 +103,7 @@ func run() error {
 		Cfg:     cfg,
 		Store:   st,
 		Tokens:  tokens,
-		Auth:    &auth.Service{Tokens: tokens, Users: st, RejectLegacy: !cfg.AuthLegacyTokens},
+		Auth:    &auth.Service{Tokens: tokens, Users: st},
 		Hub:     hub,
 		Redis:   rdb,
 		Cluster: cl,

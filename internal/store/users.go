@@ -7,12 +7,12 @@ import (
 	"deltaapp.net/server/internal/model"
 )
 
-const userCols = `id, username, handle, avatar, roles, password, disabled, deleted, bot, system, token`
+const userCols = `id, username, handle, avatar, roles, password, disabled, deleted, bot, system`
 
 func scanUser(row scanner) (*model.User, error) {
 	var u model.User
 	err := row.Scan(&u.ID, &u.Username, &u.Handle, &u.Avatar, &u.Roles, &u.Password,
-		&u.Disabled, &u.Deleted, &u.Bot, &u.System, &u.Token)
+		&u.Disabled, &u.Deleted, &u.Bot, &u.System)
 	if err != nil {
 		if noRows(err) {
 			return nil, nil
@@ -82,9 +82,9 @@ func (s *Store) CreateUser(ctx context.Context, u *model.User, defaultGuildID st
 	defer tx.Rollback(ctx) //nolint:errcheck
 
 	_, err = tx.Exec(ctx,
-		`INSERT INTO users (`+userCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		`INSERT INTO users (`+userCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 		u.ID, u.Username, u.Handle, u.Avatar, u.Roles, u.Password,
-		u.Disabled, u.Deleted, u.Bot, u.System, u.Token)
+		u.Disabled, u.Deleted, u.Bot, u.System)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return ErrConflict
@@ -103,14 +103,9 @@ func (s *Store) CreateUser(ctx context.Context, u *model.User, defaultGuildID st
 	return tx.Commit(ctx)
 }
 
-// SetUserToken stores the user's current auth token.
-func (s *Store) SetUserToken(ctx context.Context, id, token string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE users SET token = $2 WHERE id = $1`, id, token)
-	return err
-}
-
 // SoftDeleteUser marks the account deleted and disabled but keeps the row so
-// existing messages still resolve their author.
+// existing messages still resolve their author. Its sessions are revoked in
+// the same transaction.
 func (s *Store) SoftDeleteUser(ctx context.Context, id string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -118,6 +113,9 @@ func (s *Store) SoftDeleteUser(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	if _, err := tx.Exec(ctx, `UPDATE users SET deleted = true, disabled = true WHERE id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, id); err != nil {
 		return err
 	}
 	// a deleted account keeps no encryption keys and no backup

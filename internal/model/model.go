@@ -23,7 +23,7 @@ const (
 // ChannelPermPublic marks a channel as readable by every guild member.
 const ChannelPermPublic = 1 << 0
 
-// User is a full user record. Password (bcrypt hash) and Token must never be
+// User is a full user record. Password (bcrypt hash) must never be
 // serialised to clients; use the format package for that.
 type User struct {
 	ID       string
@@ -36,7 +36,6 @@ type User struct {
 	Deleted  bool
 	Bot      bool
 	System   bool
-	Token    string
 }
 
 // Built-in system users. They are constants, not database rows.

@@ -18,7 +18,6 @@ import (
 
 // How a client keeps its refresh token.
 const (
-	modeLegacy = ""       // no session: the old one-year token
 	modeToken  = "token"  // refresh token in the response body (apps, backends)
 	modeCookie = "cookie" // refresh token in an HttpOnly cookie (browsers)
 )
@@ -36,12 +35,6 @@ const csrfHeader = "X-Delta-CSRF"
 // error response itself and returns ok=false when the request must stop.
 func parseMode(c *gin.Context, d *app.Deps, v string) (mode string, ok bool) {
 	switch v {
-	case modeLegacy:
-		if !d.Cfg.AuthLegacyTokens {
-			httpx.FailMsg(c, http.StatusBadRequest, `"session" must be "cookie" or "token"`)
-			return "", false
-		}
-		return modeLegacy, true
 	case modeToken:
 		return modeToken, true
 	case modeCookie:

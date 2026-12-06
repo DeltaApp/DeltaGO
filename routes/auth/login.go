@@ -14,8 +14,7 @@ type loginBody struct {
 	Username string `json:"username"`
 	Handle   string `json:"handle"`
 	Password string `json:"password"`
-	// Session is "cookie" or "token" for a short-lived session, or empty for
-	// the legacy one-year token.
+	// Session is required: "cookie" or "token" (see parseMode).
 	Session string `json:"session"`
 }
 
@@ -55,25 +54,6 @@ func loginHandler(d *app.Deps) gin.HandlerFunc {
 			return
 		}
 
-		if mode != modeLegacy {
-			startSession(c, d, user, mode, http.StatusOK, "Logged in successfully")
-			return
-		}
-
-		// Reuse the stored token while it is still valid, otherwise issue a new one.
-		token := user.Token
-		if token == "" || !d.Auth.ValidFor(token, user) {
-			token, err = d.Tokens.Generate(user.ID, user.Handle)
-			if err != nil {
-				httpx.ServerError(c, err)
-				return
-			}
-			if err := d.Store.SetUserToken(ctx, user.ID, token); err != nil {
-				httpx.ServerError(c, err)
-				return
-			}
-		}
-
-		c.JSON(http.StatusOK, gin.H{"token": token, "message": "Logged in successfully"})
+		startSession(c, d, user, mode, http.StatusOK, "Logged in successfully")
 	}
 }

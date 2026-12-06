@@ -15,7 +15,7 @@ This is the client-side contract for the session API (`POST /v1/auth/login|regis
 | Web build behind your own backend-for-frontend (optional) | `token`, used by the backend | the backend | the backend or memory |
 
 Never use `localStorage`, `sessionStorage`, IndexedDB or a URL for either token. The point of the change is that a
-script injected into the page (an XSS bug) can no longer carry a one-year credential away.
+script injected into the page (an XSS bug) can no longer carry a long-lived credential away.
 
 ## 2. How the tokens behave
 
@@ -202,16 +202,10 @@ choice if the hosted build ever has to hold sessions across reloads for many ser
 - The server answers credentialed CORS only for `AUTH_ALLOWED_ORIGINS`. Other origins still work with the Bearer header,
   without cookies.
 
-## 8. Rolling it out without breaking installed clients
+## 8. Emergency switch
 
-1. Deploy the server with `AUTH_LEGACY_TOKENS=true` (the default). Old clients keep working with their one-year token.
-2. Ship the new client. At sign-in it sends `"session"`. A server that predates sessions ignores the field and answers
-   `{ "token": ... }`; if the response has no `accessToken`, fall back to the legacy flow and store `token` as before.
-3. Until legacy tokens are turned off, signed-in users keep their existing one-year token and nothing changes for them.
-   There is no way to exchange a legacy token for a session, so they move to sessions the next time they sign in.
-4. When the old clients are gone, set `AUTH_LEGACY_TOKENS=false`. Every remaining one-year token stops working at once and
-   its holder gets `401` and must sign in again. Rotating `JWT_SECRET` also ends all tokens and sessions immediately; use
-   it as an emergency switch.
+Rotating `JWT_SECRET` ends all access tokens and sessions immediately (every client gets `401` and must sign in again).
+Deleting or disabling an account revokes its sessions, and its access tokens stop working at once.
 
 ## 9. Client checklist
 
@@ -224,7 +218,7 @@ choice if the hosted build ever has to hold sessions across reloads for many ser
 - [ ] Sign-out calls `/auth/logout`, wipes memory and caches, closes the socket.
 - [ ] Settings shows `GET /auth/sessions` and can end any of them.
 - [ ] Tests (alongside `tests/session.test.mts`): single-flight refresh, replay after `401`, refresh failure ends the
-      session, transient failure keeps it, legacy fallback when `accessToken` is missing, no token written to storage.
+      session, transient failure keeps it, no token written to storage.
 
 ## 10. Limits to be aware of
 

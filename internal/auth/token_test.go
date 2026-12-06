@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"deltaapp.net/server/internal/model"
 )
 
@@ -58,35 +60,33 @@ func TestGenerateAccessNeedsSessionAndLifetime(t *testing.T) {
 	}
 }
 
-func TestLegacyTokenHasNoSession(t *testing.T) {
+func TestTokenWithoutSessionIsRefused(t *testing.T) {
 	m := testManager(t)
-	tok, err := m.Generate("u1", "a@b")
+	bare, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
+		UserID: "u1", Handle: "a@b",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: issuer, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString(m.secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := m.Parse(tok)
-	if err != nil || claims.SessionID != "" {
-		t.Fatalf("claims %+v err %v", claims, err)
+	if _, err := m.Parse(bare); err == nil {
+		t.Fatal("a token without a session id was accepted")
 	}
 }
 
-func TestRejectLegacy(t *testing.T) {
+func TestResolveReturnsSession(t *testing.T) {
 	m := testManager(t)
 	user := &model.User{ID: "u1", Handle: "a@b"}
-	legacy, _ := m.Generate("u1", "a@b")
-	session, _ := m.GenerateAccess("u1", "a@b", "s1", time.Minute)
-
-	open := &Service{Tokens: m, Users: fakeUsers{user}}
-	if open.UserFromToken(context.Background(), legacy) == nil {
-		t.Error("legacy token should work while legacy tokens are allowed")
-	}
-
-	strict := &Service{Tokens: m, Users: fakeUsers{user}, RejectLegacy: true}
-	if strict.UserFromToken(context.Background(), legacy) != nil {
-		t.Error("legacy token accepted with RejectLegacy")
-	}
-	u, claims := strict.Resolve(context.Background(), session)
+	tok, _ := m.GenerateAccess("u1", "a@b", "s1", time.Minute)
+	svc := &Service{Tokens: m, Users: fakeUsers{user}}
+	u, claims := svc.Resolve(context.Background(), tok)
 	if u == nil || claims == nil || claims.SessionID != "s1" {
-		t.Errorf("session token refused: %v %v", u, claims)
+		t.Fatalf("session token refused: %v %v", u, claims)
+	}
+	other, _ := m.GenerateAccess("u1", "someone@else", "s1", time.Minute)
+	if svc.UserFromToken(context.Background(), other) != nil {
+		t.Error("token with a stale handle accepted")
 	}
 }

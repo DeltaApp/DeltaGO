@@ -20,22 +20,10 @@ import (
 const messagesPerPage = 100
 
 func addMessageRoutes(g *gin.RouterGroup, d *app.Deps) {
-	g.GET("/:guildId/:channelId/messages", httpx.RateLimit(40), viaDM(listMessages(d), getDMMessages(d)))
+	g.GET("/:guildId/:channelId/messages", httpx.RateLimit(40), listMessages(d))
 	g.GET("/:guildId/:channelId/:messageId", httpx.RateLimit(10*60), getMessage(d))
-	g.POST("/:guildId/:channelId/messages", httpx.RateLimit(300), viaDM(createMessage(d), postDMMessage(d)))
-	g.DELETE("/:guildId/:channelId/messages/:messageId", httpx.RateLimit(30), viaDM(deleteMessage(d), deleteDMMessage(d)))
-}
-
-// viaDM serves "/channels/@me/:channelId/..." with the direct-message
-// handler, so clients can use the same URL shape for guilds and DMs.
-func viaDM(guild, dm gin.HandlerFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if c.Param("guildId") == "@me" {
-			dm(c)
-			return
-		}
-		guild(c)
-	}
+	g.POST("/:guildId/:channelId/messages", httpx.RateLimit(300), createMessage(d))
+	g.DELETE("/:guildId/:channelId/messages/:messageId", httpx.RateLimit(30), deleteMessage(d))
 }
 
 // canReadChannel checks guild membership plus channel membership or the

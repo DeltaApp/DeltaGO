@@ -11,7 +11,7 @@ import (
 
 func TestPublicUserHidesSecrets(t *testing.T) {
 	u := &model.User{
-		ID: "u5", Username: "alice", Handle: "alice@x", Password: "$2a$hash", Token: "jwt",
+		ID: "u5", Username: "alice", Handle: "alice@x", Password: "$2a$hash",
 		Roles: model.RoleVerified,
 	}
 	b, err := json.Marshal(PublicUser(u))
@@ -27,7 +27,7 @@ func TestPublicUserHidesSecrets(t *testing.T) {
 }
 
 func TestMeUserMasksPasswordAndIncludesHandle(t *testing.T) {
-	u := &model.User{ID: "u5", Username: "alice", Handle: "alice@x", Password: "$2a$hash", Token: "jwt"}
+	u := &model.User{ID: "u5", Username: "alice", Handle: "alice@x", Password: "$2a$hash"}
 	b, _ := json.Marshal(MeUser(u, nil))
 	s := string(b)
 	if strings.Contains(s, "$2a$hash") || strings.Contains(s, `"jwt"`) {

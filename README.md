@@ -89,8 +89,8 @@ token** (10 minutes by default) plus a **rotating refresh token**:
 - Sessions end after `AUTH_SESSION_IDLE_DAYS` without use or `AUTH_SESSION_MAX_DAYS` in total, at most 25 per user.
   `GET /v1/auth/sessions` lists them, `DELETE /v1/auth/sessions/{id}` and `POST /v1/auth/logout` end them.
 - CORS no longer sends `Access-Control-Allow-Credentials` to arbitrary origins, only to the listed ones.
-- Without `session`, login and register still return the one-year `token`. Set `AUTH_LEGACY_TOKENS=false` once clients
-  have moved: those tokens then stop working at once. Changing `JWT_SECRET` ends every token and session at once.
+- `session` is required on login and register; there is no long-lived token. Changing `JWT_SECRET` ends every token
+  and session at once. Deleting or disabling an account revokes its sessions.
 
 Limits: an access token that was already issued stays valid until it expires, even after its session is revoked, so keep
 `AUTH_ACCESS_TTL` short. An open WebSocket is not closed when its session ends. See
@@ -143,8 +143,8 @@ Every route lives under `/v1` (see *Versioning* below). Authenticate with
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/auth/register` | `{username, password, handle?, session?}` → `{accessToken, expiresIn, sessionId, refreshToken?}`, or `{token}` without `session` |
-| POST | `/auth/login` | `{username \| handle, password, session?}` → same as register |
+| POST | `/auth/register` | `{username, password, handle?, session}` → `{accessToken, tokenType, expiresIn, sessionId, refreshToken?}` |
+| POST | `/auth/login` | `{username \| handle, password, session}` → same as register |
 | POST | `/auth/refresh` | `{refreshToken}` (token sessions) or the cookie (cookie sessions) → new `accessToken` and refresh token |
 | POST | `/auth/logout` | `{refreshToken}` or the cookie → `204`, ends the session |
 | GET | `/auth/sessions` | the user's live sessions |
@@ -202,8 +202,7 @@ plaintext. Group/private-channel encryption (MLS) is not part of this phase.
 | POST | `/reports` | report a guild or DM message |
 | GET / GET / PATCH | `/admin/reports[/:reportId]` | staff queue |
 
-`/channels/@me/:channelId/messages…` is an alias of the `/direct` message
-routes. Requests that read or send DMs carry `X-Delta-Device: <device id>`;
+Requests that read or send DMs carry `X-Delta-Device: <device id>`;
 the WebSocket `IDENTIFY` may carry `deviceId` (unknown → close code `4004`) to
 receive per-device ciphertext in `MESSAGE_CREATE`.
 
