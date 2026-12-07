@@ -23,6 +23,7 @@ import (
 	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/metrics"
+	"deltaapp.net/server/internal/nsfw"
 	"deltaapp.net/server/internal/ratelimit"
 	"deltaapp.net/server/internal/rediscache"
 	"deltaapp.net/server/internal/store"
@@ -110,6 +111,7 @@ func run() error {
 		Gif:     gifSvc,
 		Franker: e2ee.NewFranker(cfg.JWTSecret),
 		Metrics: reg,
+		NSFW:    nsfw.New(cfg.NSFWScannerURL, 20*time.Second),
 	}
 
 	go sweepMessages(ctx, st, cfg.DMRetentionDays)

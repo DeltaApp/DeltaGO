@@ -192,3 +192,18 @@ func TestAuthOverrides(t *testing.T) {
 		t.Errorf("overrides: %+v", cfg)
 	}
 }
+
+func TestNSFWScannerConfiguration(t *testing.T) {
+	e := validEnv()
+	e["NSFW_SCANNER_URL"] = "http://nsfw-scanner:8090"
+	cfg, err := Load(env(e))
+	if err != nil || cfg.NSFWScannerURL != "http://nsfw-scanner:8090" {
+		t.Fatalf("scanner URL not loaded: cfg=%+v err=%v", cfg, err)
+	}
+	for _, bad := range []string{"ftp://scanner:8090", "http:///missing-host", "http://user:pass@scanner:8090"} {
+		e["NSFW_SCANNER_URL"] = bad
+		if _, err := Load(env(e)); err == nil {
+			t.Errorf("expected invalid scanner URL %q to fail", bad)
+		}
+	}
+}

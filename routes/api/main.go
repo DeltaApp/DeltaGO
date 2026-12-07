@@ -18,6 +18,7 @@ func AddRoutes(g *gin.RouterGroup, d *app.Deps) {
 	addMessageRoutes(g.Group("/channels"), d)
 	addKeyRoutes(g, d)
 	addReportRoutes(g, d)
+	addModerationRoutes(g, d)
 	addClusterRoutes(g, d)
 	addSessionRoutes(g, d)
 }

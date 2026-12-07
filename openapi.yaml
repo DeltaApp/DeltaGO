@@ -1225,6 +1225,63 @@ paths:
           $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/Error'
+  /moderation/scan:
+    post:
+      tags:
+      - Moderation
+      operationId: scanImageForNSFW
+      summary: Scan an uploaded image for explicit content
+      description: |
+        Requires a Bearer access token. Accepts multipart/form-data with a file field named `file` (maximum 12 MiB).
+        The API forwards image bytes to the private NudeNet scanner. It does not store the image or fetch remote URLs.
+        Clients should only publish or attach an image after an `allow` result. If the scanner is disabled or unavailable,
+        the API returns 503; an unavailable scan must never be treated as an allow decision.
+        This endpoint is a preflight API, not an enforcement mechanism for clients that bypass it. Enforce moderation
+        on any future media-upload/storage endpoint before making media retrievable or attachable.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Image scan result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nsfw, decision, threshold, max_explicit_score, detections]
+                properties:
+                  filename: { type: string }
+                  nsfw: { type: boolean }
+                  decision: { type: string, enum: [allow, block] }
+                  threshold: { type: number }
+                  max_explicit_score: { type: number }
+                  detections:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        class: { type: string }
+                        score: { type: number }
+                        box:
+                          type: array
+                          items: { type: number }
+                  note: { type: string }
+        '400': { description: Invalid or empty image. }
+        '401': { description: Authentication required. }
+        '413': { description: Image exceeds the upload limit. }
+        '415': { description: Upload is not an image. }
+        '429': { description: Rate limit exceeded. }
+        '503': { description: Scanner disabled, unavailable or unable to process image. }
+      security:
+      - bearerAuth: []
   /reports:
     post:
       tags:

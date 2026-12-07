@@ -3,24 +3,26 @@
 package config
 
 import (
-	"deltaapp.net/server/internal/auth"
-	"deltaapp.net/server/internal/cluster"
-	"deltaapp.net/server/internal/snowflake"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"deltaapp.net/server/internal/auth"
+	"deltaapp.net/server/internal/cluster"
 	"deltaapp.net/server/internal/gif"
+	"deltaapp.net/server/internal/snowflake"
 )
 
 // Config is the validated runtime configuration.
 type Config struct {
-	Port       string       // listen port, default 7831
-	APIOrigin  string       // public host of this API, used in avatar URLs (no scheme)
-	ServerName string       // display name returned by GET /info (default Delta)
-	GIF        gif.Settings // baseline GIF provider; staff can override it at runtime
+	Port           string       // listen port, default 7831
+	APIOrigin      string       // public host of this API, used in avatar URLs (no scheme)
+	ServerName     string       // display name returned by GET /info (default Delta)
+	GIF            gif.Settings // baseline GIF provider; staff can override it at runtime
+	NSFWScannerURL string       // optional private HTTP endpoint for image moderation
 
 	// Metrics exporter (separate listener; off unless MetricsAddr is set).
 	MetricsAddr        string
@@ -75,6 +77,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		RedisURL:       required("REDIS_URL"),
 		JWTSecret:      required("JWT_SECRET"),
 		DefaultGuildID: get("DEFAULT_GUILD_ID"),
+		NSFWScannerURL: get("NSFW_SCANNER_URL"),
 	}
 
 	if v := get("DM_RETENTION_DAYS"); v != "" {
@@ -138,6 +141,12 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if cfg.RedisURL != "" && !hasPrefix(cfg.RedisURL, "redis://", "rediss://") {
 		errs = append(errs, errors.New("REDIS_URL must start with redis:// or rediss://"))
+	}
+	if cfg.NSFWScannerURL != "" {
+		u, err := url.ParseRequestURI(cfg.NSFWScannerURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, errors.New("NSFW_SCANNER_URL must be an http(s) URL with a host and no embedded credentials"))
+		}
 	}
 	if cfg.JWTSecret != "" && len(cfg.JWTSecret) < MinSecretLen {
 		errs = append(errs, fmt.Errorf("JWT_SECRET must be at least %d bytes", MinSecretLen))

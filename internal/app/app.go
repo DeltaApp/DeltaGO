@@ -10,6 +10,7 @@ import (
 	"deltaapp.net/server/internal/e2ee"
 	"deltaapp.net/server/internal/gif"
 	"deltaapp.net/server/internal/metrics"
+	"deltaapp.net/server/internal/nsfw"
 	"deltaapp.net/server/internal/store"
 	"deltaapp.net/server/internal/ws"
 )
@@ -26,4 +27,5 @@ type Deps struct {
 	Cluster *cluster.Cluster  // this instance's cluster membership
 	Franker *e2ee.Franker     // message franking for abuse reports
 	Metrics *metrics.Registry // nil-safe: recording is a no-op when nil
+	NSFW    *nsfw.Client
 }

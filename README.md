@@ -10,7 +10,7 @@ with Go (Gin), PostgreSQL and Redis. The API is described in
 1. **PostgreSQL** – all application data. Tables are created automatically on
    startup from `internal/store/migrations`.
 2. **Redis** – cache for the GIF proxy (12 hour TTL, fail-open).
-3. Docker (optional) – `compose.yaml` starts the server, PostgreSQL and Redis.
+3. **NudeNet scanner** – optional CPU-only image moderation service, enabled in the bundled Compose stack.
 
 ## Quick start
 
@@ -46,6 +46,7 @@ missing or malformed. See `.env.example`.
 | `DEFAULT_GUILD_ID` | no | guild every new user joins |
 | `DM_RETENTION_DAYS` | no | delete encrypted DMs older than N days (0–3650, default 0 = off) |
 | `GIF_*` | no | baseline GIF provider, see [GIF provider](#gif-provider) |
+| `NSFW_SCANNER_URL` | no | private image-scanner base URL; empty disables `/v1/moderation/scan` |
 | `DELTA_METRICS_ADDR`, `DELTA_METRICS_ALLOW_REMOTE`, `DELTA_METRICS_TOKEN` | no | Prometheus exporter, see [METRICS.md](METRICS.md) |
 
 The full contract, with request and response schemas, is in [openapi.yaml](openapi.yaml). A test fails if a route and the spec disagree.
@@ -270,3 +271,57 @@ Unit tests cover snowflake ids, role bitmasks, username/avatar helpers, config
 validation, the rate limiter, mention parsing, response formatters and the
 GIF provider settings, path validator and cache, and the metrics registry
 (guard rails, listener, and a check that METRICS.md lists every metric).
+
+
+## Image NSFW scanning
+
+Delta can run a separate CPU-only NudeNet service and expose it through the
+authenticated `POST /v1/moderation/scan` route. The Go API relays uploaded image
+bytes to the private scanner container; the scanner is not published to the
+host network.
+
+### Docker Compose
+
+1. Copy `.env.example` to `.env` and set the required Delta secrets.
+2. Keep `NSFW_SCANNER_URL=http://nsfw-scanner:8090` (Compose sets this for the
+   Delta container automatically).
+3. Start the stack with `docker compose up -d --build`.
+
+The scanner uses NudeNet 320n with CPU inference, one worker and one concurrent
+inference. Compose caps its CPU allocation at 1.5 cores. The model is loaded
+inside the scanner container, not the Go process. Initial image build downloads
+the Python packages; after the image is built, inference is local.
+
+### API usage
+
+Send an authenticated multipart upload:
+
+```bash
+curl -X POST http://localhost:7831/v1/moderation/scan \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "file=@image.jpg"
+```
+
+The response contains `nsfw`, `decision` (`allow` or `block`), `threshold`,
+`max_explicit_score`, and `detections`. Maximum upload size is 12 MiB. The route
+accepts image bytes only; it does not fetch arbitrary URLs and does not store
+the uploaded image.
+
+Clients should scan an image before publishing or attaching it, and only
+continue on `decision: "allow"`. A scanner error or unavailable scanner returns
+HTTP 503 and must not be interpreted as approval. This is a preflight endpoint:
+it does not stop a modified client from bypassing the route. To enforce
+moderation server-side, future media uploads must pass through a server-owned
+upload/storage route that scans bytes before storing or returning an attachable
+media ID. Existing message embeds are URL references, so Delta cannot safely
+scan arbitrary remote image URLs at message-send time.
+
+The scanner detects a limited set of exposed-body-part classes. An `allow`
+result is not a guarantee that an image is safe, and the threshold should be
+calibrated against a labelled dataset for the intended policy. The scanner
+container is private to the Compose network; do not publish port 8090.
+
+The route scans only image bytes submitted to it. It does not inspect encrypted
+DM payloads: Delta's E2EE design keeps those contents unavailable to the server.
+It also does not automatically intercept existing message embeds, which are
+remote URL references rather than uploaded media bytes.
